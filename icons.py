@@ -142,6 +142,8 @@ def _hicon_to_rgba(hicon):
         gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT,
                                     wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p,
                                     wintypes.UINT]
+        gdi32.DeleteObject.restype = wintypes.BOOL
+        gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
 
         class ICONINFO(ctypes.Structure):
             _fields_ = [("fIcon", wintypes.BOOL), ("xHotspot", wintypes.DWORD),
@@ -150,45 +152,55 @@ def _hicon_to_rgba(hicon):
         ii = ICONINFO()
         if not user32.GetIconInfo(hicon, ctypes.byref(ii)):
             return None
-        hbm = ii.hbmColor or ii.hbmMask
-        class BITMAP(ctypes.Structure):
-            _fields_ = [("bmType", ctypes.c_long), ("bmWidth", ctypes.c_long),
-                        ("bmHeight", ctypes.c_long), ("bmWidthBytes", ctypes.c_long),
-                        ("bmPlanes", ctypes.c_ushort), ("bmBitsPixel", ctypes.c_ushort),
-                        ("bmBits", ctypes.c_void_p)]
-        bmp = BITMAP()
-        gdi32.GetObjectW(hbm, ctypes.sizeof(BITMAP), ctypes.byref(bmp))
-        w, h = max(1, bmp.bmWidth), max(1, bmp.bmHeight)
-
-        class BITMAPINFOHEADER(ctypes.Structure):
-            _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long),
-                        ("biHeight", ctypes.c_long), ("biPlanes", wintypes.WORD),
-                        ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
-                        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long),
-                        ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD),
-                        ("biClrImportant", wintypes.DWORD)]
-        class BITMAPINFO(ctypes.Structure):
-            _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
-
-        bmi = BITMAPINFO()
-        bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-        bmi.bmiHeader.biWidth = w
-        bmi.bmiHeader.biHeight = -h
-        bmi.bmiHeader.biPlanes = 1
-        bmi.bmiHeader.biBitCount = 32
-        bmi.bmiHeader.biCompression = 0
-        buf = ctypes.create_string_buffer(w * h * 4)
-        hdc = user32.GetDC(0)
         try:
-            got = gdi32.GetDIBits(hdc, hbm, 0, h, buf, ctypes.byref(bmi), 0)
+            hbm = ii.hbmColor or ii.hbmMask
+            class BITMAP(ctypes.Structure):
+                _fields_ = [("bmType", ctypes.c_long), ("bmWidth", ctypes.c_long),
+                            ("bmHeight", ctypes.c_long), ("bmWidthBytes", ctypes.c_long),
+                            ("bmPlanes", ctypes.c_ushort), ("bmBitsPixel", ctypes.c_ushort),
+                            ("bmBits", ctypes.c_void_p)]
+            bmp = BITMAP()
+            gdi32.GetObjectW(hbm, ctypes.sizeof(BITMAP), ctypes.byref(bmp))
+            w, h = max(1, bmp.bmWidth), max(1, bmp.bmHeight)
+
+            class BITMAPINFOHEADER(ctypes.Structure):
+                _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long),
+                            ("biHeight", ctypes.c_long), ("biPlanes", wintypes.WORD),
+                            ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                            ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long),
+                            ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD),
+                            ("biClrImportant", wintypes.DWORD)]
+            class BITMAPINFO(ctypes.Structure):
+                _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
+
+            bmi = BITMAPINFO()
+            bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+            bmi.bmiHeader.biWidth = w
+            bmi.bmiHeader.biHeight = -h
+            bmi.bmiHeader.biPlanes = 1
+            bmi.bmiHeader.biBitCount = 32
+            bmi.bmiHeader.biCompression = 0
+            buf = ctypes.create_string_buffer(w * h * 4)
+            hdc = user32.GetDC(0)
+            try:
+                got = gdi32.GetDIBits(hdc, hbm, 0, h, buf, ctypes.byref(bmi), 0)
+            finally:
+                user32.ReleaseDC(0, hdc)
+            if got == 0:
+                return None
+            raw = bytearray(buf.raw)
+            for i in range(0, len(raw), 4):
+                raw[i], raw[i + 2] = raw[i + 2], raw[i]
+            return bytes(raw), w, h
         finally:
-            user32.ReleaseDC(0, hdc)
-        if got == 0:
-            return None
-        raw = bytearray(buf.raw)
-        for i in range(0, len(raw), 4):
-            raw[i], raw[i + 2] = raw[i + 2], raw[i]
-        return bytes(raw), w, h
+            # GetIconInfo 返回的位图必须显式释放，否则每次提取图标都会
+            # 泄漏 2 个 GDI 对象；扫描/切主题反复加载时句柄持续累积。
+            for hb in (ii.hbmColor, ii.hbmMask):
+                if hb:
+                    try:
+                        gdi32.DeleteObject(hb)
+                    except Exception:
+                        pass
     except Exception:
         return None
 

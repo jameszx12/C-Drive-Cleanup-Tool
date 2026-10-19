@@ -18,7 +18,7 @@ import theme as T
 from config import CONFIG_DIR, save_config
 from widgets import (make_card, make_glass_card, bind_hover, fnt, mono_fnt,
                      _mix_color, fmt_size, glass_btn, ui_icon,
-                     SegmentedControl)
+                     _set_hand_cursor, SegmentedControl)
 from engine import open_in_explorer
 from rules import TYPE_COLORS
 from glass import apply_window_backdrop
@@ -604,18 +604,22 @@ class PackageDetailDialog(_BaseDetailDialog):
         toggle = ctk.CTkLabel(header_row, text="▶", font=fnt(T.FS.BODY_S, "bold"),
                               text_color=config.C_PRIMARY, width=16)
         toggle.pack(side="left", padx=(0, 10))
-        ctk.CTkLabel(header_row, text=item["app"], font=fnt(T.FS.H3, "bold"),
-                     text_color=config.C_TEXT, anchor="w").pack(side="left", padx=(0, 10))
-        ctk.CTkLabel(header_row, text=f"{item['count']} 个安装包",
-                     font=fnt(T.FS.CAPTION), text_color=config.C_TEXT_DIM,
-                     anchor="w").pack(side="left", padx=(0, 10))
+        app_lbl = ctk.CTkLabel(header_row, text=item["app"],
+                               font=fnt(T.FS.H3, "bold"),
+                               text_color=config.C_TEXT, anchor="w")
+        app_lbl.pack(side="left", padx=(0, 10))
+        cnt_lbl = ctk.CTkLabel(header_row, text=f"{item['count']} 个安装包",
+                               font=fnt(T.FS.CAPTION),
+                               text_color=config.C_TEXT_DIM, anchor="w")
+        cnt_lbl.pack(side="left", padx=(0, 10))
         glass_btn(header_row, "", command=lambda p=path: open_in_explorer(p),
                   accent=config.C_PANEL_SOFT, kind="sm", width=30,
                   parent_bg=config.C_GLASS, icon="folder", icon_size=18
                   ).pack(side="right", padx=(4, 0))
-        ctk.CTkLabel(header_row, text=fmt_size(item["size"]),
-                     font=fnt(T.FS.H3, "bold"), text_color=config.C_SUCCESS,
-                     anchor="e").pack(side="right")
+        size_lbl = ctk.CTkLabel(header_row, text=fmt_size(item["size"]),
+                                font=fnt(T.FS.H3, "bold"),
+                                text_color=config.C_SUCCESS, anchor="e")
+        size_lbl.pack(side="right")
 
         body = ctk.CTkFrame(card, fg_color="transparent")
         path_label = ctk.CTkLabel(card, text=path, font=mono_fnt(T.FS.MICRO),
@@ -669,13 +673,19 @@ class PackageDetailDialog(_BaseDetailDialog):
                 body.pack(fill="x", padx=14, pady=(0, 10), after=path_label)
                 toggle.configure(text="▼")
 
-        for w in (header_row, toggle):
+        # CTk 6 的 CTkFrame/CTkLabel.bind 已经代理到内部 canvas，
+        # 若再显式对 _canvas.bind 一次，同一次点击会执行两次
+        # （展开后立刻收起，表现为「点了没反应」）。
+        # 因此 header 只通过 w.bind 绑定一次；标题/数量/大小等子控件
+        # 也要绑定，否则点击文字区域（占满 header 绝大部分）不会展开。
+        for w in (header_row, toggle, app_lbl, cnt_lbl, size_lbl):
             w.bind("<Button-1>", toggle_expand)
-        for w in (header_row, body):
-            try:
-                w._canvas.bind("<Button-1>", toggle_expand, add="+")
-            except Exception:
-                pass
+            _set_hand_cursor(w)
+        # 展开后的空白区域点击可收起（子行/按钮有自己的事件，不会冒泡到这里）
+        try:
+            body.bind("<Button-1>", toggle_expand)
+        except Exception:
+            pass
 
         if path in self._expanded:
             body.pack(fill="x", padx=14, pady=(0, 10), after=path_label)

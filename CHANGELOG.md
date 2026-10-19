@@ -1,5 +1,22 @@
 # 更新历史
 
+## v4.3.2（2026-10-19）递归安全 + 界面状态修复
+
+### 修复
+- **深度扫描 / 更新包扫描会进入 Windows 目录联接（junction）**：`AppData\Local\Application Data`、`ProgramData\Application Data` 等历史兼容 junction 指回父目录，而 `DirEntry.is_dir(follow_symlinks=False)` 对 junction 仍返回 True → 递归沿回环无限套娃，同一批文件被反复计数（实测路径可增长到数百字符、计数虚高）。现在三个递归遍历（普通路径 / 深度扫描 / 更新安装包）都会识别 `FILE_ATTRIBUTE_REPARSE_POINT` 并跳过整棵子树。
+- **垃圾目录判定误用绝对路径段**：深度/更新规则原来按绝对路径判断 `temp/cache/logs/update`，扫描根本身位于这些目录下时会把整棵树误判为垃圾。改为只使用相对扫描根的路径段。
+- **主题切换后筛选状态错乱**：主题重建界面时搜索框被清空、侧边栏选中态复位为「全部项目」，列表却仍按旧分类/关键字过滤，界面与实际内容不一致。现在恢复搜索框文本与分类高亮。
+- **安装包详情点击标题无反应**：CTk 6 的 `CTkFrame.bind` 已代理到内部 canvas，代码又显式绑定了一次 `_canvas`，一次点击触发两次（展开后立刻收起）。现在只绑定一次，并让软件名 / 安装包数量 / 大小等标题文字区域也能点击展开与收起。
+- **浅色主题下侧边栏分类颜色沿用深色色板**：`CAT_META` 在模块导入时求值，主题切换后色值不会更新；改为运行时按当前主题取色。
+- **全局滚轮绑定随主题切换累积**：`_install_smooth_wheel` 每次重建界面都 `bind_all` 一次，切换次数越多事件脚本越长；改为仅首次注册（闭包动态读取当前滚动控件）。
+- **非法主题配置导致启动崩溃**：settings.json 中 `theme` 为 `system` 等旧值或手改值时 `apply_theme` 抛 `ValueError`；`load_config` 现在校验 theme 并规范化布尔字段。
+- **图标提取 GDI 句柄泄漏**：`GetIconInfo` 返回的 `hbmColor` / `hbmMask` 未释放，改为 `try/finally` 中 `DeleteObject`。
+- 扫描开始时侧边栏统计重置为「—」，避免扫描期间继续展示上一轮结果。
+
+### 验证
+- 新增 `tests/test_v432_fixes.py`：junction 回环不重复计数、主题切换保留分类/搜索、安装包标题单击只展开一次、非法配置回退。
+- `selftest` / `test_regress` / `smoke_gui_test` / `test_layout_resize` / `test_perf_features` / `test_v432_fixes` 全部通过。
+
 ## v4.3.1（2026-09-13）响应式布局修复
 
 ### 用户反馈

@@ -88,6 +88,46 @@ def _entry_size(entry):
         return None
 
 
+# Windows 重解析点属性（junction / mount point / symlink 等）。
+# 关键：junction 不是 symlink，DirEntry.is_symlink() 对它是 False，
+# is_dir(follow_symlinks=False) 却仍是 True。历史遗留的
+# ``AppData\Local\Application Data`` 等 junction 指回父目录，递归扫描
+# 会沿着它无限套娃（路径不断变长、同一批文件被重复计数）。
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+def _is_reparse_dir(entry):
+    """目录是否为重解析点（junction / 符号链接 / 挂载点）。
+
+    递归遍历必须跳过，否则既可能死循环，也会把同一文件重复统计。
+    """
+    try:
+        if entry.is_symlink():
+            return True
+        st = entry.stat(follow_symlinks=False)
+        return bool(getattr(st, "st_file_attributes", 0)
+                    & _FILE_ATTRIBUTE_REPARSE_POINT)
+    except OSError:
+        # 属性都读不到时保守跳过，避免进入不可控目录
+        return True
+
+
+def _relative_segments(path, root):
+    """路径相对于扫描根的目录段（小写）。
+
+    垃圾目录/更新目录判定必须只看扫描根**以内**的路径段：
+    扫描根本身位于 Temp/Cache 之类目录时（例如临时目录下的测试树），
+    用绝对路径段会把整棵树都误判成垃圾。
+    """
+    try:
+        rel = os.path.relpath(path, root)
+    except (ValueError, OSError):
+        return []
+    if rel in ("", os.curdir):
+        return []
+    return [s.lower() for s in rel.split(os.sep)]
+
+
 def _scandir_safe(path):
     """scandir 失败（无权限/已删除）时返回空迭代器而非抛异常。"""
     try:
@@ -118,7 +158,8 @@ def scan_path_rule(rule, cancel_check=None):
                         for entry in it:
                             try:
                                 if entry.is_dir(follow_symlinks=False):
-                                    stack.append(entry.path)
+                                    if not _is_reparse_dir(entry):
+                                        stack.append(entry.path)
                                 elif entry.is_file(follow_symlinks=False):
                                     sz = _entry_size(entry)
                                     if sz is None:
@@ -212,7 +253,8 @@ def scan_deep_rule(rule, cancel_check=None):
                 for entry in it:
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            if entry.name.lower() not in SKIP_SEGMENTS:
+                            if (entry.name.lower() not in SKIP_SEGMENTS
+                                    and not _is_reparse_dir(entry)):
                                 subdirs.append(entry.path)
                         elif entry.is_file(follow_symlinks=False):
                             filenames.append(entry)
@@ -225,7 +267,7 @@ def scan_deep_rule(rule, cancel_check=None):
                     pass
             # 后进先出，保持与 os.walk 相近的遍历顺序
             stack.extend(reversed(subdirs))
-            segs = [s.lower() for s in dirpath.split(os.sep)]
+            segs = _relative_segments(dirpath, root)
             in_junk = any(seg in JUNK_FOLDER_NAMES for seg in segs)
             for entry in filenames:
                 ext = os.path.splitext(entry.name)[1].lower()
@@ -308,7 +350,8 @@ def scan_update_packages_rule(rule, cancel_check=None):
                     try:
                         if entry.is_dir(follow_symlinks=False):
                             # 更新安装包扫描的剪枝（比 deep 宽松，允许 download/installer 等）
-                            if entry.name.lower() not in UPDATE_SKIP_SEGMENTS:
+                            if (entry.name.lower() not in UPDATE_SKIP_SEGMENTS
+                                    and not _is_reparse_dir(entry)):
                                 subdirs.append(entry.path)
                         elif entry.is_file(follow_symlinks=False):
                             file_entries.append(entry)
@@ -321,7 +364,7 @@ def scan_update_packages_rule(rule, cancel_check=None):
                     pass
             stack.extend(reversed(subdirs))
             # 更新安装包扫描的剪枝（比 deep 宽松，允许 download/installer 等）
-            segs = [s.lower() for s in dirpath.split(os.sep)]
+            segs = _relative_segments(dirpath, root)
             in_update_dir = any(seg in UPDATE_FOLDER_NAMES for seg in segs)
             for entry in file_entries:
                 fn = entry.name

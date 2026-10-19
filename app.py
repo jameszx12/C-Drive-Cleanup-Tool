@@ -41,7 +41,7 @@ from icons import get_app_icon
 from glass import apply_window_backdrop
 from dialogs import FolderDetailDialog, PackageDetailDialog, SettingsDialog
 
-# 侧边栏分类元信息：cat -> (图标 key, 显示名, 强调色)
+# 侧边栏分类元信息：cat -> (图标 key, 显示名, 默认强调色)
 CAT_META = {
     "system": ("nav_system", "系统垃圾", "#60a5fa"),
     "browser": ("nav_browser", "浏览器", config.C_SUCCESS),
@@ -54,6 +54,22 @@ CAT_META = {
     "deep": ("nav_deep", "深度扫描", "#a78bfa"),
     "update": ("nav_update", "更新安装包", config.C_INFO),
 }
+
+
+def _cat_accent(cat):
+    """分类强调色按当前主题实时取色。
+
+    CAT_META 在模块导入时求值（此时是深色色板），主题切换后若继续用
+    其中保存的色值，浅色主题下分类图标/选中条会沿用深色高亮色，对比度
+    和观感都不对。这里复用 rule_visual 的主题感知色板。
+    """
+    try:
+        if cat in ("deep", "update"):
+            return rule_visual({"type": cat})[0]
+        return rule_visual({"cat": cat})[0]
+    except Exception:
+        return config.C_PRIMARY
+
 
 # SidebarItem：v4.0 起由 widgets.NavItem 实现，此处保留旧名以兼容历史引用。
 SidebarItem = NavItem
@@ -99,7 +115,8 @@ class CleanerApp(ctk.CTk):
         self._open_dialogs = {}
         # 侧边栏分类过滤 / 搜索 / 勾选状态（跨过滤与主题切换保留）
         self._current_cat = None          # None=全部
-        self._search_text = ""
+        self._search_text = ""            # 小写、去空白（过滤用）
+        self._search_raw = ""             # 原始输入（主题重建后回填搜索框）
         self._visible_rules = list(self.rules)
         self._visible_keys = {r.get("key") for r in self.rules}
         self._sel_state = {}              # {rule_key: bool}
@@ -400,7 +417,7 @@ class CleanerApp(ctk.CTk):
             ctk.CTkLabel(sbox, text="⌕", font=fnt(T.FS.H3),
                          text_color=config.C_TEXT_4, width=16).pack(
                 side="left", padx=(T.SP.MD, 2))
-        self.search_var = ctk.StringVar()
+        self.search_var = ctk.StringVar(value=getattr(self, "_search_raw", ""))
         self.search_var.trace_add("write", lambda *_: self._on_search_change())
         self.search_entry = ctk.CTkEntry(
             sbox, textvariable=self.search_var,
@@ -434,7 +451,7 @@ class CleanerApp(ctk.CTk):
             fill="x", padx=T.SP.SM, pady=(T.SP.SM, 2))
         self._all_item = NavItem(
             nav_scroll, "nav_all", "全部项目",
-            lambda: self._select_cat(None), active=True,
+            lambda: self._select_cat(None), active=(self._current_cat is None),
             accent=config.C_PRIMARY)
         self._side_items[None] = self._all_item
 
@@ -448,10 +465,12 @@ class CleanerApp(ctk.CTk):
                          text_color=config.C_TEXT_4, anchor="w").pack(
                 fill="x", padx=T.SP.SM, pady=(T.SP.MD, 2))
         for cat in seen:
-            icon, name, color = CAT_META.get(cat, ("nav_app", cat, config.C_PRIMARY))
+            icon, name, _static_color = CAT_META.get(
+                cat, ("nav_app", cat, config.C_PRIMARY))
             self._side_items[cat] = NavItem(
                 nav_scroll, icon, name, lambda c=cat: self._select_cat(c),
-                accent=color)
+                active=(cat == self._current_cat),
+                accent=_cat_accent(cat))
 
     def _on_search_change(self, *_):
         """搜索防抖：连续输入时只在停顿 200ms 后重建一次卡片。"""
@@ -473,7 +492,8 @@ class CleanerApp(ctk.CTk):
             # v4.3.0：扫描/清理中不重建列表（搜索框此时已禁用，此为兜底）
             if self.scanning or self.cleaning:
                 return
-            self._search_text = self.search_var.get().strip().lower()
+            self._search_raw = self.search_var.get()
+            self._search_text = self._search_raw.strip().lower()
             self._apply_visible_rules()
             self._refresh_sel_buttons()
         except Exception:
@@ -741,10 +761,17 @@ class CleanerApp(ctk.CTk):
         # 卡片等子控件吃掉事件到不了滚动框自身，加全局捕获兜底；
         # 用 add="+" 追加并在回调里 break，避免覆盖 CTk 内部处理。
         # 归属由 on_wheel 开头的 _inside_list 判定，非列表区事件直接放行。
-        try:
-            self.bind_all("<MouseWheel>", on_wheel, add="+")
-        except Exception:
-            pass
+        #
+        # 只在首次构建时注册：主题切换会重建 _build_shell，若每次都 bind_all，
+        # 全局绑定会随切换次数累积（闭包互相叠加、事件脚本越来越长）。
+        # 首次注册的闭包通过 self.scroll / self.list_container 动态取当前控件，
+        # 重建后依然指向新列表，无需重新绑定。
+        if not getattr(self, "_wheel_all_bound", False):
+            try:
+                self.bind_all("<MouseWheel>", on_wheel, add="+")
+                self._wheel_all_bound = True
+            except Exception:
+                pass
 
     def _flush_wheel(self):
         """把累积的滚轮位移一次性应用（合并同帧内的多次滚轮事件）。
@@ -1249,6 +1276,7 @@ class CleanerApp(ctk.CTk):
         self._set_controls(False)
         set_anim_busy(True)  # v4.2：忙时 hover/按钮动画降级，主线程让给建卡+滚动
         self.has_scanned = False
+        self._sync_sidebar_counts()      # 上一轮结果显示为「—」，避免扫描中展示旧数据
         self.summary_label.configure(text="扫描中…", text_color=config.C_WARN)
         self.metric_label.configure(text="—", text_color=config.C_TEXT_3)
         for w in self.list_container.winfo_children():

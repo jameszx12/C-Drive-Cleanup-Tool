@@ -12,7 +12,7 @@ import theme as _theme
 
 APP_NAME = "C盘垃圾清理工具"
 AUTHOR = "zx"
-VERSION = "v4.3.1"
+VERSION = "v4.3.2"
 
 FONT_FAMILY = "Microsoft YaHei UI"   # Windows 系统内置中文字体，清晰锐利
 MONO_FAMILY = "Consolas"              # 等宽字体，用于路径显示
@@ -122,7 +122,7 @@ DEFAULT_CONFIG = {
 
 
 def load_config():
-    """读取用户配置；文件缺失/损坏时回退默认值。"""
+    """读取用户配置；文件缺失/损坏/字段非法时回退默认值。"""
     cfg = dict(DEFAULT_CONFIG)
     try:
         if os.path.isfile(CONFIG_PATH):
@@ -132,6 +132,12 @@ def load_config():
                 cfg.update(loaded)
     except Exception:
         pass
+    # 字段校验：settings.json 可能被手改或由旧版本写入非法值，
+    # 直接把 "theme": "system" 之类传给 apply_theme 会在启动时 ValueError。
+    if cfg.get("theme") not in ("light", "dark", "auto"):
+        cfg["theme"] = "dark"
+    cfg["recycle_mode"] = bool(cfg.get("recycle_mode", False))
+    cfg["glass_mode"] = bool(cfg.get("glass_mode", False))
     return cfg
 
 
