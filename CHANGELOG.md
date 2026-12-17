@@ -1,8 +1,8 @@
 # 更新历史
 
-## 未发布 · 界面重做（FlClash Liquid Glass，设计系统 v4.6）
+## v4.6.8（2026-12-17）界面重做：FlClash Liquid Glass 设计系统 v4.6
 
-> 应用版本号仍为 v4.3.2；本节记录尚未发版的界面改动，打包前可按需决定是否升版本号。
+> 本节合并 v4.4 → v4.6.8 的全部界面改动；应用版本号由 v4.3.2 升至 v4.6.8。
 
 ### 修复（v4.6.8 · 毛玻璃关闭/工具栏/结束提示）
 - **关闭窗口毛玻璃后整页发白**：`apply_window_backdrop(glass_mode=False)` 之前只清除 Tk `-transparentcolor`，但此前通过 WCA Acrylic / DWM 施加的系统合成效果仍在窗口上，整页被再叠一层白雾；新增 `disable_acrylic()`（`AccentState=0` + DWM backdrop NONE），关闭时彻底复位。回退纯色路径同样调用。
@@ -64,10 +64,6 @@
 - `selftest` / `test_regress` / `smoke_gui_test` / `test_layout_resize` / `test_v432_fixes` / `test_perf_features` 全部通过。
 - 深/浅两套主题 × 欢迎页 / 扫描结果 / 文件夹详情 / 设置页截图核对；另外执行了悬停、按压、导航切换、分段控件动画的交互冒烟脚本。
 
-## 未发布 · 界面重做（FlClash / Material You，设计系统 v4.5）
-
-> 应用版本号仍为 v4.3.2；本节记录尚未发版的界面改动，打包前可按需决定是否升版本号。
-
 ### 设计（对照 concord-net/FlClash 的 prism_ui 主题）
 - **FlClash 色板**：默认主色改用 FlClash 的橙 `#F04D13`（深色主题按 vivid 方案提亮为 `#FF5C2E`）；表面改为中性暖黑分层（page 6 / card 15 / block 21 / inset 27）与浅色暖白分层（page 94 / card 98），去掉旧蓝紫冷色与玻璃高光。
 - **圆角与字号**：卡片 32px、面板 20–24px、按钮/分段/徽章胶囊；页面标题 24pt、卡片标题 13–15pt、正文 14pt、指标数字 22pt 粗体，整体对齐 FlClash 的大圆角 + 大数字层级。
@@ -84,10 +80,6 @@
 ### 验证
 - `selftest` / `test_regress` / `smoke_gui_test` / `test_layout_resize` / `test_v432_fixes` / `test_perf_features` 全部通过。
 - 深/浅两套主题 × 欢迎页 / 卡片网格 / 文件夹详情 / 设置页截图核对；长标题省略号生效，控件无裁切、无彩边。
-
-## 未发布 · 界面重做（macOS 玻璃 · 柔和，设计系统 v4.4）
-
-> 应用版本号仍为 v4.3.2；本节记录尚未发版的界面改动，打包前可按需决定是否升版本号。
 
 ### 设计
 - **全新视觉语言**：近黑冷墨底（深色）/ 冷白（浅色）+ 悬浮玻璃层 + 1px 发丝线，去掉「每个区域一张带描边卡片」的后台面板感；全界面只保留一个柔和蓝紫强调色，彩色只出现在图标与小徽章上。
