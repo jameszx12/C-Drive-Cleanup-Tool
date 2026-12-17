@@ -22,7 +22,7 @@ WARN = os.path.join(ROOT, "build", "C盘清理工具", "warn-C盘清理工具.tx
 # 项目自身模块：这些若 missing 就是真问题；其余（posix/macOS/java 等）无关
 OWN_MODULES = [
     "app", "config", "theme", "widgets", "dialogs", "engine", "rules", "icons",
-    "main", "customtkinter", "darkdetect", "tkinter",
+    "main", "customtkinter", "darkdetect", "tkinter", "PIL",
 ]
 
 

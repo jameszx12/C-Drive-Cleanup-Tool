@@ -16,12 +16,13 @@ import customtkinter as ctk
 import config
 import theme as T
 from config import CONFIG_DIR, save_config
-from widgets import (make_card, make_glass_card, bind_hover, fnt, mono_fnt,
-                     _mix_color, fmt_size, glass_btn, ui_icon,
-                     _set_hand_cursor, SegmentedControl)
+from widgets import (make_card, make_glass_card, bind_hover, bind_border_hover, fnt, mono_fnt,
+                     num_fnt, _mix_color, fmt_size, glass_btn, ui_icon,
+                     make_badge, ghost_icon_btn, _set_hand_cursor,
+                     SegmentedControl, Toggle)
 from engine import open_in_explorer
 from rules import TYPE_COLORS
-from glass import apply_window_backdrop
+from glass import apply_window_backdrop, style_titlebar
 
 
 def _fit_geometry(win, w, h, margin=40):
@@ -49,6 +50,19 @@ def _fit_geometry(win, w, h, margin=40):
     return f"{w}x{h}+{x}+{y}"
 
 
+def _apply_app_icon(win):
+    """给对话框套上应用图标（否则标题栏显示 Tk 的羽毛图标）。"""
+    try:
+        import sys as _sys
+        base = getattr(_sys, "_MEIPASS",
+                       os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        ico = os.path.join(base, "app_icon.ico")
+        if os.path.isfile(ico):
+            win.iconbitmap(ico)
+    except Exception:
+        pass
+
+
 class _BaseDetailDialog(ctk.CTkToplevel):
     """详情对话框通用基类：头部 + 搜索 + 操作栏 + 列表 + 分页脚。
 
@@ -66,6 +80,7 @@ class _BaseDetailDialog(ctk.CTkToplevel):
     def __init__(self, parent, rule):
         super().__init__(parent)
         self.transient(parent)
+        _apply_app_icon(self)
 
         self.rule = rule
         self.all_items = []
@@ -86,17 +101,32 @@ class _BaseDetailDialog(ctk.CTkToplevel):
         self.after(150, self._focus_search)
 
     def _apply_backdrop(self):
-        """v3.0.1：对话框窗口缝隙毛玻璃（跟随主窗口 glass_mode 开关）。"""
+        """对话框窗口：同主窗口的玻璃边框 + 同色标题栏。
+
+        内容层保持不透明（C_BG），四周留 8px 玻璃缝隙；这样既保留
+        Acrylic 的悬浮感，又不会让列表行圆角在透明底上产生边缘伪影。
+        """
+        active = False
         try:
             gm = getattr(self.master, "glass_mode", True)
-            apply_window_backdrop(self, config.C_BG, gm)
-            return
+            active = bool(apply_window_backdrop(self, config.C_BG, gm))
         except Exception:
-            pass
+            active = False
+        self._glass_active = active
+        self._gutter = 0
         try:
-            self.configure(fg_color=config.C_BG)
+            style_titlebar(self, config.CURRENT_THEME, bg=config.C_BG,
+                           text=config.C_TEXT_2, border=config.C_BG)
+            self.after(160, lambda: style_titlebar(
+                self, config.CURRENT_THEME, bg=config.C_BG,
+                text=config.C_TEXT_2, border=config.C_BG))
         except Exception:
             pass
+        if not active:
+            try:
+                self.configure(fg_color=config.C_BG)
+            except Exception:
+                pass
 
     def _focus_search(self):
         try:
@@ -122,8 +152,9 @@ class _BaseDetailDialog(ctk.CTkToplevel):
     SEARCH_PLACEHOLDER = "搜索…"
 
     def _build_shell(self):
-        # 透明 content 层（露出毛玻璃背景）
-        self.content = ctk.CTkFrame(self, fg_color="transparent")
+        # 全幅内容层：无透明缝隙/外框描边（避免窗口四周的阴影感）
+        self.content = ctk.CTkFrame(self, fg_color=config.C_BG,
+                                    corner_radius=0)
         self.content.pack(fill="both", expand=True)
         self.content.lift()
         self._build_header()
@@ -133,106 +164,130 @@ class _BaseDetailDialog(ctk.CTkToplevel):
         self._build_footer()
 
     def _build_header(self):
-        header = make_card(self.content, fg=config.C_GLASS_2, height=96)
-        header.pack(fill="x", padx=16, pady=(16, 8))
+        """页头（FlClash 风格）：图标磁贴 + 24pt 标题/副标题（左），总量统计（右）。"""
+        header = ctk.CTkFrame(self.content, fg_color="transparent", height=72)
+        header.pack(fill="x", padx=T.SP.XL, pady=(T.SP.MD, 0))
         header.pack_propagate(False)
 
         title_box = ctk.CTkFrame(header, fg_color="transparent")
-        title_box.pack(side="left", padx=24, pady=16)
-
-        row = ctk.CTkFrame(title_box, fg_color="transparent")
-        row.pack(anchor="w")
-        # 标题图标
-        icon_lbl = ctk.CTkLabel(row, text="")
-        icon_lbl.pack(side="left", padx=(0, 10))
-        img = ui_icon(self.ICON_KEY, 26)
+        title_box.pack(side="left", fill="y")
+        tile = ctk.CTkLabel(
+            title_box, text="", width=40, height=40, corner_radius=T.R.MD,
+            fg_color=config.C_PRIMARY_SOFT)
+        tile.pack(side="left", padx=(0, T.SP.MD), pady=(10, 0))
+        img = ui_icon(self.ICON_KEY, 22, tint="accent")
         if img is not None:
-            icon_lbl.configure(image=img)
-        title = ctk.CTkLabel(row, text=self.TITLE,
-                             font=fnt(T.FS.H1, "bold"), text_color=config.C_TEXT, anchor="w")
-        title.pack(side="left")
+            tile.configure(image=img)
 
-        sub = ctk.CTkLabel(
-            title_box, text=self.SUBTITLE,
-            font=fnt(T.FS.CAPTION), text_color=config.C_TEXT_DIM, anchor="w")
-        sub.pack(anchor="w", pady=(4, 0))
+        col = ctk.CTkFrame(title_box, fg_color="transparent")
+        col.pack(side="left", pady=(8, 0))
+        ctk.CTkLabel(col, text=self.TITLE, font=fnt(T.FS.H1, "bold"),
+                     text_color=config.C_TEXT, anchor="w").pack(anchor="w")
+        if self.SUBTITLE:
+            ctk.CTkLabel(col, text=self.SUBTITLE, font=fnt(T.FS.CAPTION),
+                         text_color=config.C_TEXT_3, anchor="w").pack(anchor="w")
 
         self.stat_label = ctk.CTkLabel(
-            header, text="", font=fnt(T.FS.BODY, "bold"),
+            header, text="", font=num_fnt(T.FS.H3, "bold"),
             text_color=config.C_SUCCESS, anchor="e")
-        self.stat_label.pack(side="right", padx=24)
+        self.stat_label.pack(side="right", pady=(10, 0))
 
     def _build_search_bar(self):
-        search_bar = ctk.CTkFrame(self.content, fg_color="transparent", height=44)
-        search_bar.pack(fill="x", padx=16, pady=(4, 2))
+        """搜索行：胶囊输入 + 清除按钮（不再单独占一张卡片）。"""
+        search_bar = ctk.CTkFrame(self.content, fg_color="transparent",
+                                  height=44)
+        search_bar.pack(fill="x", padx=T.SP.XL, pady=(T.SP.XS, T.SP.XXS))
         search_bar.pack_propagate(False)
-        ctk.CTkLabel(search_bar, text="",
-                     image=ui_icon("scan", 18) or "").pack(
-            side="left", padx=(8, 4))
+        sbox = ctk.CTkFrame(search_bar, fg_color=config.C_INPUT,
+                            corner_radius=T.R.PILL, height=40)
+        sbox.pack(side="left", fill="x", expand=True)
+        sbox.pack_propagate(False)
+        s_icon = ui_icon("search", 20)
+        if s_icon is not None:
+            ctk.CTkLabel(sbox, text="", image=s_icon, width=20).pack(
+                side="left", padx=(T.SP.MD, 2))
         self._search_var.trace_add("write", lambda *_: self._schedule_filter())
+        # 不传 textvariable：CTkEntry 的占位符只在「无 textvariable」时生效
         self.search_entry = ctk.CTkEntry(
-            search_bar, textvariable=self._search_var,
-            placeholder_text=self.SEARCH_PLACEHOLDER,
-            font=fnt(T.FS.BODY_S), height=36, fg_color=config.C_GLASS,
-            border_color=config.C_GLASS_BORDER,
-            text_color=config.C_TEXT, corner_radius=10)
-        self.search_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        glass_btn(search_bar, "清除",
-                  command=lambda: self._search_var.set(""),
-                  accent=config.C_PANEL_SOFT, kind="dlg", width=80).pack(side="left")
+            sbox, placeholder_text=self.SEARCH_PLACEHOLDER,
+            font=fnt(T.FS.BODY_S), height=38,
+            fg_color="transparent", border_width=0,
+            text_color=config.C_TEXT, corner_radius=0,
+            placeholder_text_color=config.C_TEXT_4)
+        self.search_entry.bind(
+            "<KeyRelease>",
+            lambda _e: self._search_var.set(self.search_entry.get()), add="+")
+        self.search_entry.pack(side="left", fill="both", expand=True,
+                               padx=(2, T.SP.MD))
+
+        def _clear():
+            try:
+                self.search_entry.delete(0, "end")
+            except Exception:
+                pass
+            self._search_var.set("")
+
+        glass_btn(search_bar, "清除", command=_clear,
+                  accent=config.C_TEXT_4, kind="sm", variant="ghost",
+                  width=64, height=30).pack(side="left", padx=(T.SP.SM, 0))
 
     def _build_action_bar(self):
-        """操作栏基类实现（全选/反选 + 已选统计），子类可在 super 之前/之后追加按钮。"""
-        self.action_bar = ctk.CTkFrame(self.content, fg_color="transparent", height=40)
-        self.action_bar.pack(fill="x", padx=16, pady=(0, 6))
+        """操作行：全选 / 反选 + 已选统计（ghost 小按钮）。"""
+        self.action_bar = ctk.CTkFrame(self.content, fg_color="transparent",
+                                       height=34)
+        self.action_bar.pack(fill="x", padx=T.SP.LG, pady=(0, T.SP.XS))
         self.action_bar.pack_propagate(False)
-        # 默认：全选 / 反选 / 已选统计
         self.select_all_btn = glass_btn(
             self.action_bar, "全选", command=lambda: self._set_all_filtered(True),
-            accent=config.C_PRIMARY, kind="dlg", width=80)
-        self.select_all_btn.pack(side="left", padx=(8, 8))
+            accent=config.C_PRIMARY, kind="sm", variant="ghost",
+            width=72, height=28, icon="sel_all_off", icon_size=20)
+        self.select_all_btn.pack(side="left")
         self.invert_btn = glass_btn(
             self.action_bar, "反选", command=self._invert_filtered,
-            accent=config.C_PANEL_SOFT, kind="dlg", width=80)
-        self.invert_btn.pack(side="left")
+            accent=config.C_TEXT_3, kind="sm", variant="ghost",
+            width=72, height=28, icon="invert", icon_size=20)
+        self.invert_btn.pack(side="left", padx=(T.SP.XS, 0))
         self.sel_label = ctk.CTkLabel(
             self.action_bar, text="", font=fnt(T.FS.BODY_S),
-            text_color=config.C_SUCCESS, anchor="e")
-        self.sel_label.pack(side="right", padx=(0, 10))
+            text_color=config.C_TEXT_3, anchor="e")
+        self.sel_label.pack(side="right", padx=(0, 2))
 
     def _build_list(self):
-        # v3.0.2：列表区固定 C_BG 不透明，避免行卡片圆角在透明窗口下的边缘伪影
+        """列表区固定不透明底色：行卡片圆角不会在透明窗口下出现伪影。"""
         self.list_frame = ctk.CTkScrollableFrame(
             self.content, fg_color=config.C_BG, corner_radius=0,
-            scrollbar_button_color=config.C_GLASS_BORDER,
-            scrollbar_button_hover_color=config.C_TEXT_FAINT)
-        self.list_frame.pack(fill="both", expand=True, padx=16, pady=(0, 6))
+            scrollbar_button_color=config.C_BG,
+            scrollbar_button_hover_color=config.C_RIM)
+        self.list_frame.pack(fill="both", expand=True, padx=T.SP.MD,
+                             pady=(T.SP.XS, 0))
 
     def _build_footer(self):
-        footer = make_card(self.content, fg=config.C_GLASS_2, height=58)
-        footer.pack(fill="x", padx=16, pady=(0, 16))
+        """页脚：极简翻页 + 总量 + 关闭（顶部发丝线分隔）。"""
+        footer = ctk.CTkFrame(self.content, fg_color="transparent", height=52)
+        footer.pack(fill="x", padx=T.SP.LG, pady=(0, T.SP.SM))
         footer.pack_propagate(False)
+        ctk.CTkFrame(footer, fg_color=config.C_HAIRLINE, height=1).place(
+            relx=0, rely=0, relwidth=1)
 
         self.prev_btn = glass_btn(
-            footer, "上一页", command=self._prev_page,
-            accent=config.C_PANEL_SOFT, kind="dlg", width=104,
-            icon="prev", icon_size=18)
-        self.prev_btn.pack(side="left", padx=(16, 6), pady=11)
+            footer, "", command=self._prev_page, kind="icon", variant="ghost",
+            width=32, height=32, icon="prev", icon_size=20)
+        self.prev_btn.pack(side="left", padx=(0, T.SP.XS), pady=T.SP.SM)
         self.next_btn = glass_btn(
-            footer, "下一页", command=self._next_page,
-            accent=config.C_PANEL_SOFT, kind="dlg", width=104,
-            icon="next", icon_size=18)
-        self.next_btn.pack(side="left", padx=6, pady=11)
+            footer, "", command=self._next_page, kind="icon", variant="ghost",
+            width=32, height=32, icon="next", icon_size=20)
+        self.next_btn.pack(side="left", pady=T.SP.SM)
         self.page_label = ctk.CTkLabel(
-            footer, text="", font=fnt(T.FS.BODY_S), text_color=config.C_TEXT_DIM)
-        self.page_label.pack(side="left", padx=16, pady=12)
+            footer, text="", font=fnt(T.FS.BODY_S), text_color=config.C_TEXT_3)
+        self.page_label.pack(side="left", padx=T.SP.MD, pady=T.SP.SM)
         self.total_size_label = ctk.CTkLabel(
-            footer, text="", font=fnt(T.FS.BODY_S), text_color=config.C_TEXT_DIM)
-        self.total_size_label.pack(side="right", padx=16, pady=12)
+            footer, text="", font=fnt(T.FS.BODY_S), text_color=config.C_TEXT_3)
+        self.total_size_label.pack(side="right", padx=T.SP.MD, pady=T.SP.SM)
         self.close_btn = glass_btn(
             footer, "关闭", command=self._on_close,
-            accent=config.C_PRIMARY, kind="dlg", width=92, solid=True)
-        self.close_btn.pack(side="right", padx=(6, 16), pady=11)
+            accent=config.C_PRIMARY, kind="md", variant="solid",
+            width=88, height=34)
+        self.close_btn.pack(side="right", padx=(T.SP.SM, 0), pady=T.SP.SM)
 
     # ===== 数据加载/过滤/渲染（子类重写） =====
     def _load_data(self, rule):
@@ -430,50 +485,48 @@ class FolderDetailDialog(_BaseDetailDialog):
         return "本次扫描没有发现可清理的第三方应用文件夹。"
 
     def _render_item(self, path, item):
-        card = make_card(self.list_frame, radius=T.R.LG)
-        card.pack(fill="x", padx=6, pady=5)
-        bind_hover(card, config.C_GLASS, config.C_GLASS_HOV)
+        card = make_card(self.list_frame, fg=config.C_CARD, radius=T.R.XL,
+                         border=config.C_CARD)
+        card.pack(fill="x", padx=8, pady=7)
+        bind_border_hover(card)
 
         top = ctk.CTkFrame(card, fg_color="transparent")
-        top.pack(fill="x", padx=16, pady=(12, 6))
+        top.pack(fill="x", padx=18, pady=(14, 6))
 
         var = self._folder_vars.get(path) or tk.BooleanVar(value=True)
         self._folder_vars[path] = var
         cb = ctk.CTkCheckBox(
             top, text="", variable=var, onvalue=True, offvalue=False,
-            width=24, checkbox_width=19, checkbox_height=19,
+            width=22, checkbox_width=20, checkbox_height=20,
             fg_color=config.C_PRIMARY, hover_color=config.C_PRIMARY_HOV,
-            corner_radius=5, command=lambda: self._update_sel_label())
-        cb.pack(side="left", padx=(0, 10))
+            corner_radius=T.R.XS, border_width=2, border_color=config.C_RIM,
+            command=lambda: self._update_sel_label())
+        cb.pack(side="left", padx=(0, 12))
 
         ctk.CTkLabel(top, text=item["app"], font=fnt(T.FS.H3, "bold"),
-                     text_color=config.C_TEXT, anchor="w").pack(side="left", padx=(0, 10))
+                     text_color=config.C_TEXT, anchor="w").pack(
+            side="left", padx=(0, 10))
 
         for t in sorted(item.get("types", set())):
-            color = TYPE_COLORS.get(t, config.C_TEXT_FAINT)
-            # v4.3.0：徽章底加深、白字，对比度拉满（原来淡底+彩字发灰难读）
-            ctk.CTkLabel(
-                top, text=t, font=fnt(T.FS.MICRO, "bold"), text_color="#ffffff",
-                fg_color=_mix_color(config.C_GLASS, color, 0.55),
-                corner_radius=10, padx=9, pady=1, height=20
-            ).pack(side="left", padx=(0, 6))
+            color = TYPE_COLORS.get(t, config.C_TEXT_3)
+            make_badge(top, t, color, height=20, font_size=T.FS.MICRO,
+                       padx=8, bg=config.C_CARD).pack(side="left", padx=(0, 6))
 
-        glass_btn(top, "", command=lambda p=path: open_in_explorer(p),
-                  accent=config.C_PANEL_SOFT, kind="sm", width=30,
-                  parent_bg=config.C_GLASS, icon="folder", icon_size=18
-                  ).pack(side="right", padx=(4, 0))
+        ghost_icon_btn(top, "folder", lambda p=path: open_in_explorer(p),
+                       size=20, width=26, height=24
+                       ).pack(side="right", padx=(4, 0))
 
         ctk.CTkLabel(top, text=fmt_size(item["size"]),
-                     font=fnt(T.FS.H3, "bold"), text_color=config.C_SUCCESS,
+                     font=num_fnt(T.FS.NUM, "bold"), text_color=config.C_TEXT,
                      anchor="e").pack(side="right", padx=(8, 0))
         ctk.CTkLabel(top, text=f"{item['count']:,} 个文件",
-                     font=fnt(T.FS.CAPTION), text_color=config.C_TEXT_DIM,
-                     anchor="e").pack(side="right", padx=12)
+                     font=fnt(T.FS.CAPTION), text_color=config.C_TEXT_3,
+                     anchor="e").pack(side="right", padx=10)
 
-        path_label = ctk.CTkLabel(card, text=path, font=mono_fnt(T.FS.CAPTION),
-                                  text_color=config.C_TEXT_DIM, anchor="w",
+        path_label = ctk.CTkLabel(card, text=path, font=mono_fnt(T.FS.MICRO),
+                                  text_color=config.C_TEXT_4, anchor="w",
                                   wraplength=max(300, self.winfo_width() - 130))
-        path_label.pack(fill="x", padx=16, pady=(0, 12))
+        path_label.pack(fill="x", padx=18, pady=(0, 12))
         self._wrap_labels.append(path_label)
 
     def _get_item_var(self, path):
@@ -516,33 +569,34 @@ class PackageDetailDialog(_BaseDetailDialog):
 
     def _build_action_bar(self):
         """PackageDetail 的操作栏：展开/收起 + 全选/反选。"""
-        self.action_bar = ctk.CTkFrame(self.content, fg_color="transparent", height=40)
-        self.action_bar.pack(fill="x", padx=16, pady=(0, 6))
+        self.action_bar = ctk.CTkFrame(self.content, fg_color="transparent",
+                                       height=34)
+        self.action_bar.pack(fill="x", padx=T.SP.LG, pady=(0, T.SP.XS))
         self.action_bar.pack_propagate(False)
         self.expand_all_btn = glass_btn(
             self.action_bar, "全部展开", command=self._expand_all,
-            accent=config.C_PRIMARY, kind="dlg", width=92,
-            icon="expand", icon_size=18)
-        self.expand_all_btn.pack(side="left", padx=(8, 8))
+            accent=config.C_TEXT_3, kind="sm", variant="ghost",
+            width=88, height=28, icon="expand", icon_size=20)
+        self.expand_all_btn.pack(side="left")
         self.collapse_all_btn = glass_btn(
             self.action_bar, "全部收起", command=self._collapse_all,
-            accent=config.C_PANEL_SOFT, kind="dlg", width=92,
-            icon="collapse", icon_size=18)
-        self.collapse_all_btn.pack(side="left", padx=(0, 8))
-        ctk.CTkFrame(self.action_bar, fg_color=config.C_GLASS_BORDER, width=1).pack(
-            side="left", fill="y", pady=6, padx=(0, 8))
+            accent=config.C_TEXT_3, kind="sm", variant="ghost",
+            width=88, height=28, icon="collapse", icon_size=20)
+        self.collapse_all_btn.pack(side="left", padx=(T.SP.XS, 0))
         self.select_all_btn = glass_btn(
             self.action_bar, "全选", command=lambda: self._set_all_filtered(True),
-            accent=config.C_PRIMARY, kind="dlg", width=80)
-        self.select_all_btn.pack(side="left", padx=(0, 8))
+            accent=config.C_PRIMARY, kind="sm", variant="ghost",
+            width=68, height=28, icon="sel_all_off", icon_size=20)
+        self.select_all_btn.pack(side="left", padx=(T.SP.LG, 0))
         self.invert_btn = glass_btn(
             self.action_bar, "反选", command=self._invert_filtered,
-            accent=config.C_PANEL_SOFT, kind="dlg", width=80)
-        self.invert_btn.pack(side="left")
+            accent=config.C_TEXT_3, kind="sm", variant="ghost",
+            width=68, height=28, icon="invert", icon_size=20)
+        self.invert_btn.pack(side="left", padx=(T.SP.XS, 0))
         self.sel_label = ctk.CTkLabel(
             self.action_bar, text="", font=fnt(T.FS.BODY_S),
-            text_color=config.C_SUCCESS, anchor="e")
-        self.sel_label.pack(side="right", padx=(0, 10))
+            text_color=config.C_TEXT_3, anchor="e")
+        self.sel_label.pack(side="right", padx=(0, 2))
 
     def _load_data(self, rule):
         sources = rule.get("_update_sources", {})
@@ -580,12 +634,13 @@ class PackageDetailDialog(_BaseDetailDialog):
         return "本次扫描没有发现软件更新安装包。"
 
     def _render_item(self, path, item):
-        card = make_card(self.list_frame, radius=T.R.LG)
-        card.pack(fill="x", padx=6, pady=5)
-        bind_hover(card, config.C_GLASS, config.C_GLASS_HOV)
+        card = make_card(self.list_frame, fg=config.C_CARD, radius=T.R.XL,
+                         border=config.C_CARD)
+        card.pack(fill="x", padx=8, pady=7)
+        bind_border_hover(card)
 
         header_row = ctk.CTkFrame(card, fg_color="transparent", cursor="hand2")
-        header_row.pack(fill="x", padx=16, pady=(12, 6))
+        header_row.pack(fill="x", padx=18, pady=(14, 6))
 
         # 表头复选框用常驻 var（而非每次渲染新建），全选/反选时直接同步，
         # 无需整页重建（原来 _render_page 会导致闪烁 + 滚回顶部）。
@@ -595,83 +650,87 @@ class PackageDetailDialog(_BaseDetailDialog):
             self._src_vars[path] = src_var
         src_cb = ctk.CTkCheckBox(
             header_row, text="", variable=src_var, onvalue=True, offvalue=False,
-            width=24, checkbox_width=19, checkbox_height=19,
+            width=22, checkbox_width=20, checkbox_height=20,
             fg_color=config.C_PRIMARY, hover_color=config.C_PRIMARY_HOV,
-            corner_radius=5,
+            corner_radius=T.R.XS, border_width=2, border_color=config.C_RIM,
             command=lambda it=item, v=src_var: self._toggle_source(it, v))
-        src_cb.pack(side="left", padx=(0, 10))
+        src_cb.pack(side="left", padx=(0, 8))
 
-        toggle = ctk.CTkLabel(header_row, text="▶", font=fnt(T.FS.BODY_S, "bold"),
-                              text_color=config.C_PRIMARY, width=16)
-        toggle.pack(side="left", padx=(0, 10))
+        expanded = path in self._expanded
+        toggle = ctk.CTkLabel(
+            header_row, text="", width=20,
+            image=ui_icon("collapse" if expanded else "expand", 20))
+        toggle.pack(side="left", padx=(0, 6))
+        toggled = path in self._expanded
         app_lbl = ctk.CTkLabel(header_row, text=item["app"],
                                font=fnt(T.FS.H3, "bold"),
                                text_color=config.C_TEXT, anchor="w")
         app_lbl.pack(side="left", padx=(0, 10))
         cnt_lbl = ctk.CTkLabel(header_row, text=f"{item['count']} 个安装包",
                                font=fnt(T.FS.CAPTION),
-                               text_color=config.C_TEXT_DIM, anchor="w")
+                               text_color=config.C_TEXT_3, anchor="w")
         cnt_lbl.pack(side="left", padx=(0, 10))
-        glass_btn(header_row, "", command=lambda p=path: open_in_explorer(p),
-                  accent=config.C_PANEL_SOFT, kind="sm", width=30,
-                  parent_bg=config.C_GLASS, icon="folder", icon_size=18
-                  ).pack(side="right", padx=(4, 0))
+        ghost_icon_btn(header_row, "folder", lambda p=path: open_in_explorer(p),
+                       size=20, width=26, height=24
+                       ).pack(side="right", padx=(4, 0))
         size_lbl = ctk.CTkLabel(header_row, text=fmt_size(item["size"]),
-                                font=fnt(T.FS.H3, "bold"),
-                                text_color=config.C_SUCCESS, anchor="e")
+                                font=num_fnt(T.FS.NUM, "bold"),
+                                text_color=config.C_TEXT, anchor="e")
         size_lbl.pack(side="right")
 
         body = ctk.CTkFrame(card, fg_color="transparent")
         path_label = ctk.CTkLabel(card, text=path, font=mono_fnt(T.FS.MICRO),
-                                  text_color=config.C_TEXT_FAINT, anchor="w",
+                                  text_color=config.C_TEXT_4, anchor="w",
                                   wraplength=max(300, self.winfo_width() - 130))
-        path_label.pack(fill="x", padx=16, pady=(0, 8))
+        path_label.pack(fill="x", padx=18, pady=(0, 10))
         self._wrap_labels.append(path_label)
 
         for pkg in sorted(item.get("packages", []), key=lambda p: p["size"], reverse=True):
-            row = ctk.CTkFrame(body, fg_color=_mix_color(config.C_GLASS, config.C_PANEL_SOFT, 0.4),
-                               corner_radius=8, border_width=0)
-            row.pack(fill="x", padx=12, pady=3)
+            row = ctk.CTkFrame(body, fg_color=config.C_INPUT,
+                               corner_radius=T.R.MD, border_width=0)
+            row.pack(fill="x", padx=6, pady=3)
             pvar = self._pkg_vars.get(pkg["path"]) or tk.BooleanVar(value=True)
             self._pkg_vars[pkg["path"]] = pvar
             pcb = ctk.CTkCheckBox(
                 row, text="", variable=pvar, onvalue=True, offvalue=False,
-                width=24, checkbox_width=17, checkbox_height=17,
+                width=20, checkbox_width=18, checkbox_height=18,
                 fg_color=config.C_PRIMARY, hover_color=config.C_PRIMARY_HOV,
-                corner_radius=4,
+                corner_radius=T.R.XS, border_width=2, border_color=config.C_RIM,
                 command=lambda it=item, v=src_var: self._sync_source_var(it, v))
-            pcb.pack(side="left", padx=(10, 8), pady=6)
+            pcb.pack(side="left", padx=(12, 8), pady=7)
             ctk.CTkLabel(row, text=pkg["name"], font=fnt(T.FS.BODY_S),
-                         text_color=config.C_TEXT, anchor="w").pack(side="left", padx=(0, 8))
-            ver_color = config.C_PRIMARY if pkg["version"] != "—" else config.C_TEXT_FAINT
-            # v4.3.0：与文件夹类型徽章统一，白字+加深底
-            ctk.CTkLabel(
-                row, text=f"v {pkg['version']}", font=fnt(T.FS.MICRO, "bold"),
-                text_color="#ffffff",
-                fg_color=_mix_color(config.C_GLASS, ver_color, 0.55),
-                corner_radius=8, padx=8, pady=0, height=18
-            ).pack(side="left", padx=(0, 8))
-            ctk.CTkLabel(row, text=pkg["ext"].lstrip(".").upper(),
-                         font=fnt(T.FS.MICRO, "bold"), text_color=config.C_TEXT_DIM,
-                         fg_color=config.C_GLASS_BORDER, corner_radius=6,
-                         padx=6, pady=0, height=16).pack(side="left", padx=(0, 8))
-            glass_btn(row, "", command=lambda p=pkg["path"]: open_in_explorer(p),
-                      accent=config.C_PANEL_SOFT, kind="sm", width=30,
-                      parent_bg=config.C_GLASS, icon="folder", icon_size=18
-                      ).pack(side="right", padx=(10, 0), pady=4)
+                         text_color=config.C_TEXT_2, anchor="w").pack(
+                side="left", padx=(0, 8))
+            ver_color = (config.C_PRIMARY if pkg["version"] != "—"
+                         else config.C_TEXT_4)
+            make_badge(row, f"v {pkg['version']}", ver_color, height=20,
+                       font_size=T.FS.MICRO, padx=8, bg=config.C_INPUT
+                       ).pack(side="left", padx=(0, 6))
+            make_badge(row, pkg["ext"].lstrip(".").upper(), config.C_TEXT_3,
+                       height=20, font_size=T.FS.MICRO, padx=7,
+                       bg=config.C_INPUT).pack(side="left", padx=(0, 6))
+            ghost_icon_btn(row, "folder",
+                           lambda p=pkg["path"]: open_in_explorer(p),
+                           size=20, width=26, height=22
+                           ).pack(side="right", padx=(8, 4), pady=3)
             ctk.CTkLabel(row, text=fmt_size(pkg["size"]),
-                         font=fnt(T.FS.BODY_S, "bold"), text_color=config.C_WARN,
+                         font=num_fnt(T.FS.BODY_S, "bold"),
+                         text_color=config.C_TEXT_2,
                          anchor="e").pack(side="right", padx=(0, 4))
 
         def toggle_expand(_e=None):
             if path in self._expanded:
                 self._expanded.discard(path)
                 body.pack_forget()
-                toggle.configure(text="▶")
+                toggle.configure(image=ui_icon("expand", 20))
             else:
                 self._expanded.add(path)
                 body.pack(fill="x", padx=14, pady=(0, 10), after=path_label)
-                toggle.configure(text="▼")
+                toggle.configure(image=ui_icon("collapse", 20))
+
+        if toggled:
+            self._expanded.discard(path)
+            toggle_expand()
 
         # CTk 6 的 CTkFrame/CTkLabel.bind 已经代理到内部 canvas，
         # 若再显式对 _canvas.bind 一次，同一次点击会执行两次
@@ -765,100 +824,131 @@ class PackageDetailDialog(_BaseDetailDialog):
             self.rule["_selected_packages"] = sel
 
 
-# ---------- 设置对话框（v3.0 现代化分组卡片） ----------
+# ---------- 设置对话框（v4.4 极简分组卡片） ----------
 class SettingsDialog(ctk.CTkToplevel):
-    """设置：界面主题、删除到回收站（可恢复）、日志与配置目录。
+    """设置：界面主题 / 删除到回收站 / 窗口毛玻璃 / 日志与配置目录。
 
-    v4.0：
-      - 移除「窗口毛玻璃」选项（该方案已废弃，默认关闭）。
-      - 主题切换改用 SegmentedControl（胶囊滑动选中块）。
-      - 卡片统一圆角 / 内距 / 字号令牌。
+    v4.4：与详情对话框统一 chrome（玻璃缝隙 + 同色标题栏 + 无卡片头）；
+    设置项改为无边框分组卡片 + iOS 开关，并补回「窗口毛玻璃」开关。
     """
 
     def __init__(self, parent, cfg):
         super().__init__(parent)
         self.title("设置")
-        # 逻辑尺寸 560×620；高 DPI 下 CTk 会自动放大物理像素并夹在屏幕内。
-        self.geometry(_fit_geometry(self, 560, 620))
+        _apply_app_icon(self)
+        self.geometry(_fit_geometry(self, 560, 600))
         self.resizable(False, False)
         self.transient(parent)
         self.cfg = cfg
 
-        self.content = ctk.CTkFrame(self, fg_color="transparent")
+        # 窗口背景与标题栏（跟随主窗口毛玻璃开关）
+        active = False
+        try:
+            gm = getattr(parent, "glass_mode", True)
+            active = bool(apply_window_backdrop(self, config.C_BG, gm))
+        except Exception:
+            active = False
+        self._glass_active = active
+        self._gutter = 0
+        try:
+            style_titlebar(self, config.CURRENT_THEME, bg=config.C_BG,
+                           text=config.C_TEXT_2, border=config.C_BG)
+            self.after(160, lambda: style_titlebar(
+                self, config.CURRENT_THEME, bg=config.C_BG,
+                text=config.C_TEXT_2, border=config.C_BG))
+        except Exception:
+            pass
+        if not active:
+            try:
+                self.configure(fg_color=config.C_BG)
+            except Exception:
+                pass
+
+        self.content = ctk.CTkFrame(self, fg_color=config.C_BG,
+                                    corner_radius=0)
         self.content.pack(fill="both", expand=True)
         self.content.lift()
 
-        # 顶部标题栏（固定）
-        header = make_card(self.content, fg=config.C_GLASS_2,
-                           radius=T.R.LG, height=76)
-        header.pack(fill="x", padx=T.SP.LG, pady=(T.SP.LG, T.SP.SM))
+        # 页头（FlClash 风格：无卡片底 + 24pt 标题）
+        header = ctk.CTkFrame(self.content, fg_color="transparent", height=72)
+        header.pack(fill="x", padx=T.SP.XL, pady=(T.SP.MD, 0))
         header.pack_propagate(False)
-        title_row = ctk.CTkFrame(header, fg_color="transparent")
-        title_row.pack(side="left", padx=T.SP.XL, pady=T.SP.LG)
-        icon_lbl = ctk.CTkLabel(title_row, text="")
-        icon_lbl.pack(side="left", padx=(0, T.SP.MD))
-        img = ui_icon("settings", 24)
+        tile = ctk.CTkLabel(header, text="", width=40, height=40,
+                            corner_radius=T.R.MD,
+                            fg_color=config.C_PRIMARY_SOFT)
+        tile.pack(side="left", padx=(0, T.SP.MD), pady=(10, 0))
+        img = ui_icon("settings", 22, tint="accent")
         if img is not None:
-            icon_lbl.configure(image=img)
-        ctk.CTkLabel(title_row, text="设置", font=fnt(T.FS.H2, "bold"),
-                     text_color=config.C_TEXT).pack(side="left")
+            tile.configure(image=img)
+        col = ctk.CTkFrame(header, fg_color="transparent")
+        col.pack(side="left", pady=(8, 0))
+        ctk.CTkLabel(col, text="设置", font=fnt(T.FS.H1, "bold"),
+                     text_color=config.C_TEXT, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(col, text="外观 / 清理行为 / 日志", font=fnt(T.FS.CAPTION),
+                     text_color=config.C_TEXT_3, anchor="w").pack(anchor="w")
 
         # 选项区（可滚动，内容多也不会被裁剪）
         self._scroll = ctk.CTkScrollableFrame(
             self.content, fg_color="transparent", corner_radius=0,
-            scrollbar_button_color=config.C_GLASS_3,
-            scrollbar_button_hover_color=config.C_LINE_3)
+            scrollbar_button_color=config.C_BG,
+            scrollbar_button_hover_color=config.C_RIM)
         self._scroll.pack(fill="both", expand=True, padx=T.SP.SM,
                           pady=(0, T.SP.XS))
         self._cards_host = ctk.CTkFrame(self._scroll, fg_color="transparent")
         self._cards_host.pack(fill="x", expand=True)
 
         self._build_theme_card()
-        self._build_recycle_card()
+        self._build_behavior_cards()
         self._build_info_card()
 
         # 底部按钮（固定）
         footer = ctk.CTkFrame(self.content, fg_color="transparent")
-        footer.pack(fill="x", padx=T.SP.LG, pady=(T.SP.SM, T.SP.LG))
+        footer.pack(fill="x", padx=T.SP.LG, pady=(T.SP.SM, T.SP.MD))
         glass_btn(footer, "保存", command=self._save,
-                  accent=config.C_PRIMARY, kind="dlg", width=100,
-                  solid=True).pack(
-            side="right")
+                  accent=config.C_PRIMARY, kind="md", variant="solid",
+                  width=96).pack(side="right")
         glass_btn(footer, "取消", command=self._close,
-                  accent=config.C_GLASS_3, kind="dlg", width=92).pack(
-            side="right", padx=(0, T.SP.SM))
+                  accent=config.C_TEXT_3, kind="md", variant="ghost",
+                  width=88).pack(side="right", padx=(0, T.SP.SM))
 
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.bind("<Escape>", lambda _e: self._close())
 
     # ---------- 卡片骨架 ----------
-    def _card(self, icon_name, title):
-        """统一卡片：图标 + 标题 + 返回内容容器。"""
-        card = make_card(self._cards_host, radius=T.R.LG)
-        card.pack(fill="x", padx=T.SP.MD, pady=T.SP.SM)
+    def _card(self, icon_name, title, subtitle=None):
+        """统一卡片：图标 + 标题（+ 说明），FlClash 大圆角分组。"""
+        card = make_card(self._cards_host, fg=config.C_CARD, radius=T.R.XL)
+        card.pack(fill="x", padx=T.SP.MD, pady=(T.SP.SM, 0))
         head = ctk.CTkFrame(card, fg_color="transparent")
-        head.pack(fill="x", padx=T.SP.XL, pady=(T.SP.LG, T.SP.SM))
+        head.pack(fill="x", padx=18, pady=(15, 10))
         if icon_name:
-            icon = ctk.CTkLabel(head, text="")
-            icon.pack(side="left", padx=(0, T.SP.SM))
-            img = ui_icon(icon_name, 19)
+            icon = ctk.CTkLabel(head, text="", width=32, height=32,
+                                corner_radius=T.R.SM,
+                                fg_color=config.C_PRIMARY_SOFT)
+            icon.pack(side="left", padx=(0, T.SP.MD))
+            img = ui_icon(icon_name, 20, tint="accent")
             if img is not None:
                 icon.configure(image=img)
-        ctk.CTkLabel(head, text=title, font=fnt(T.FS.BODY, "bold"),
-                     text_color=config.C_TEXT).pack(side="left")
+        col = ctk.CTkFrame(head, fg_color="transparent")
+        col.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(col, text=title, font=fnt(T.FS.H3, "bold"),
+                     text_color=config.C_TEXT, anchor="w").pack(anchor="w")
+        if subtitle:
+            ctk.CTkLabel(col, text=subtitle, font=fnt(T.FS.CAPTION),
+                         text_color=config.C_TEXT_3, anchor="w").pack(anchor="w")
         return card
 
     # ---------- 主题 ----------
     def _build_theme_card(self):
-        card = self._card("moon", "界面主题")
+        card = self._card("moon", "界面主题", "深色 / 浅色 / 跟随系统")
         cur = self.cfg.get("theme", "dark")
         self._theme_var = tk.StringVar(value=cur)
         self._theme_seg = SegmentedControl(
             card,
             [("light", "浅色"), ("auto", "跟随系统"), ("dark", "深色")],
             command=self._select_theme, accent=config.C_PRIMARY,
-            height=38, width=468)
-        self._theme_seg.pack(anchor="w", padx=T.SP.XL, pady=(0, T.SP.LG))
+            height=40, width=432)
+        self._theme_seg.pack(anchor="w", padx=18, pady=(0, 16))
         try:
             self._theme_seg.set(cur)
         except Exception:
@@ -867,49 +957,86 @@ class SettingsDialog(ctk.CTkToplevel):
     def _select_theme(self, val):
         self._theme_var.set(val)
 
-    # ---------- 回收站 ----------
-    def _build_recycle_card(self):
-        card = self._card("check", "删除到回收站")
-        self.recycle_var = tk.BooleanVar(value=bool(self.cfg.get("recycle_mode")))
-        cb = ctk.CTkCheckBox(
-            card, text="开启（误删可从回收站恢复）", variable=self.recycle_var,
-            font=fnt(T.FS.BODY), text_color=config.C_TEXT,
-            fg_color=config.C_SUCCESS, hover_color=config.C_SUCCESS,
-            corner_radius=T.R.XS, checkbox_width=20, checkbox_height=20,
-            border_width=2, border_color=config.C_LINE_3,
-            checkmark_color="#ffffff")
-        cb.pack(anchor="w", padx=T.SP.XL, pady=(0, T.SP.SM))
-        ctk.CTkLabel(
-            card,
-            text=("开启后，清理的文件会先进入回收站，误删可恢复；\n"
-                  "但空间需清空回收站后才真正释放。\n"
-                  "关闭则永久删除、直接释放空间。"),
-            font=fnt(T.FS.CAPTION), text_color=config.C_TEXT_3,
-            justify="left", anchor="w"
-        ).pack(anchor="w", padx=T.SP.XL, pady=(0, T.SP.LG))
+    # ---------- 行为开关 ----------
+    def _toggle_card(self, icon_name, title, subtitle, value):
+        """标题 + 说明在左，Material 开关在右。返回 (card, BooleanVar)。"""
+        card = make_card(self._cards_host, fg=config.C_CARD, radius=T.R.XL)
+        card.pack(fill="x", padx=T.SP.MD, pady=(T.SP.SM, 0))
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=18, pady=15)
+        col = ctk.CTkFrame(row, fg_color="transparent")
+        col.pack(side="left", fill="x", expand=True)
+        head = ctk.CTkFrame(col, fg_color="transparent")
+        head.pack(anchor="w")
+        if icon_name:
+            icon = ctk.CTkLabel(head, text="", width=32, height=32,
+                                corner_radius=T.R.SM,
+                                fg_color=config.C_PRIMARY_SOFT)
+            icon.pack(side="left", padx=(0, T.SP.MD))
+            img = ui_icon(icon_name, 20, tint="accent")
+            if img is not None:
+                icon.configure(image=img)
+        ctk.CTkLabel(head, text=title, font=fnt(T.FS.H3, "bold"),
+                     text_color=config.C_TEXT, anchor="w").pack(side="left")
+        ctk.CTkLabel(col, text=subtitle, font=fnt(T.FS.CAPTION),
+                     text_color=config.C_TEXT_3, anchor="w",
+                     justify="left", wraplength=380).pack(
+            anchor="w", padx=(44 if icon_name else 0, 0), pady=(4, 0))
+        var = tk.BooleanVar(value=bool(value))
+        Toggle(row, value=bool(value), bg=config.C_CARD,
+               command=lambda v: var.set(bool(v))).pack(side="right",
+                                                        padx=(T.SP.MD, 0))
+        return card, var
+
+    def _build_behavior_cards(self):
+        _, self.recycle_var = self._toggle_card(
+            "trash", "删除到回收站",
+            "开启后误删可从回收站恢复，但空间需清空回收站后才真正释放。",
+            bool(self.cfg.get("recycle_mode")))
+        _, self.glass_var = self._toggle_card(
+            "half_circle", "窗口毛玻璃",
+            "使用系统 Acrylic 在窗口缝隙透出模糊背景；不支持的系统会自动回退纯色。",
+            bool(self.cfg.get("glass_mode", True)))
 
     # ---------- 日志目录 ----------
     def _build_info_card(self):
-        card = self._card("safe", "日志与配置目录")
+        card = self._card("safe", "日志与配置目录",
+                          "清理失败的明细会记录在 cleaner.log 中，便于排查")
         ctk.CTkLabel(
-            card,
-            text=f"{CONFIG_DIR}\n清理失败的明细会记录在 cleaner.log 中，便于排查。",
-            font=mono_fnt(T.FS.MICRO), text_color=config.C_TEXT_3,
-            justify="left", anchor="w"
-        ).pack(anchor="w", padx=T.SP.XL, pady=(0, T.SP.LG))
+            card, text=CONFIG_DIR, font=mono_fnt(T.FS.MICRO),
+            text_color=config.C_TEXT_3, justify="left", anchor="w"
+        ).pack(anchor="w", padx=18, pady=(0, 16))
 
     def _save(self):
         self.cfg["recycle_mode"] = bool(self.recycle_var.get())
+        self.cfg["glass_mode"] = bool(self.glass_var.get())
         new_theme = self._theme_var.get() if hasattr(self, "_theme_var") else None
         if new_theme:
             self.cfg["theme"] = new_theme
         save_config(self.cfg)
-        # 主题改动即时生效（原来只存配置、重启才换肤）；扫描/清理中则仅保存。
+        glass_changed = (bool(self.glass_var.get()) !=
+                         bool(getattr(self.master, "glass_mode", True)))
+        # 先同步到主窗口：即使同时改了主题，apply_theme_pref 重建时也要用新值
+        if glass_changed:
+            try:
+                self.master.glass_mode = bool(self.glass_var.get())
+            except Exception:
+                pass
+        # 主题改动即时生效（apply_theme_pref 会整体重建界面）
         if new_theme and new_theme != getattr(self.master, "theme_pref", new_theme):
             try:
                 self.master.apply_theme_pref(new_theme)
             except Exception:
                 pass
+            self._close()
+            return
+        if glass_changed:
+            self._close()
+            try:
+                self.master._rebuild_ui()
+            except Exception:
+                pass
+            return
         self._close()
 
     def _close(self):

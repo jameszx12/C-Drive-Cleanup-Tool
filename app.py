@@ -15,6 +15,7 @@ v4.0 界面重构（设计系统驱动）
 """
 import os
 import sys
+import time
 import queue
 import threading
 import tkinter as tk
@@ -27,32 +28,36 @@ import theme as T
 from config import (APP_NAME, AUTHOR, VERSION, load_config, save_config,
                     apply_theme, _logger, detect_system_theme)
 from widgets import (make_glass_card, make_card, draw_card_shell, bind_hover,
-                     fnt, mono_fnt, _mix_color, _is_dark, rounded_poly,
+                     bind_border_hover,
+                     fnt, mono_fnt, num_fnt, _mix_color, _is_dark, rounded_poly,
                      fmt_size, rule_visual, _set_hand_cursor,
                      GlassButton, glass_btn, ui_icon, rule_icon_photo,
-                     make_badge, Tooltip, NavItem, StatCard, SegmentedControl,
-                     SectionTitle, EmptyState, ProgressBar, Toggle, Dropdown,
-                     style_popup, animate_card_entrance, make_skeleton_cards,
-                     start_skeleton_shimmer, set_anim_busy, CARD_H)
+                     make_badge, Tooltip, NavItem, StatCard, Metric,
+                     SegmentedControl, SectionTitle, EmptyState, ProgressBar,
+                     Toggle, Dropdown, ghost_icon_btn, style_popup,
+                     animate_card_entrance, make_skeleton_cards,
+                     start_skeleton_shimmer, set_anim_busy, CARD_H,
+                     HeroStatusCard, set_ui_scale, image_from_png,
+                     make_icon_plate, plate_photo_for_png, RuleCard)
 from engine import (scan_rule, scan_rules_parallel, clean_files,
                     filter_files_by_selection, open_in_explorer)
 from rules import build_rules
-from icons import get_app_icon
-from glass import apply_window_backdrop
+from icons import get_app_icon, resource_dir
+from glass import apply_window_backdrop, style_titlebar
 from dialogs import FolderDetailDialog, PackageDetailDialog, SettingsDialog
 
 # 侧边栏分类元信息：cat -> (图标 key, 显示名, 默认强调色)
 CAT_META = {
-    "system": ("nav_system", "系统垃圾", "#60a5fa"),
-    "browser": ("nav_browser", "浏览器", config.C_SUCCESS),
-    "app": ("nav_app", "应用缓存", config.C_WARN),
-    "dev": ("nav_dev", "开发工具", config.C_INFO),
-    "game": ("nav_game", "游戏平台", "#a855f7"),
-    "media": ("nav_media", "媒体工具", "#f472b6"),
-    "cloud": ("nav_cloud", "云盘", "#22d3ee"),
-    "driver": ("nav_driver", "驱动显卡", "#94a3b8"),
-    "deep": ("nav_deep", "深度扫描", "#a78bfa"),
-    "update": ("nav_update", "更新安装包", config.C_INFO),
+    "system": ("nav_system", "系统垃圾", "#7e9cff"),
+    "browser": ("nav_browser", "浏览器", "#4fd1b0"),
+    "app": ("nav_app", "应用缓存", "#e8b86a"),
+    "dev": ("nav_dev", "开发工具", "#6ec1ea"),
+    "game": ("nav_game", "游戏平台", "#b9a0ff"),
+    "media": ("nav_media", "媒体工具", "#f0a6c8"),
+    "cloud": ("nav_cloud", "云盘", "#7fdce6"),
+    "driver": ("nav_driver", "驱动显卡", "#9aa7bd"),
+    "deep": ("nav_deep", "深度扫描", "#b9a0ff"),
+    "update": ("nav_update", "更新安装包", "#6ec1ea"),
 }
 
 
@@ -71,13 +76,39 @@ def _cat_accent(cat):
         return config.C_PRIMARY
 
 
+# 清理项 -> 线性图标（v4.4：卡片统一用中性线框图标，真实应用图标仍会
+# 异步覆盖；只在找不到可用品牌图标时才显示这里的通用图标）
+RULE_ICON = {
+    "win_temp": "clean", "user_temp": "clean", "recycle": "trash",
+    "prefetch": "clock", "wsus": "pkg", "delivery": "refresh",
+    "thumb": "file", "wer": "cancel", "winlogs": "file",
+    "crashdumps": "safe", "deep_apps": "nav_deep",
+    "update_packages": "nav_update",
+    "chrome_cache": "nav_browser", "edge_cache": "nav_browser",
+    "firefox_cache": "nav_browser", "brave_cache": "nav_browser",
+    "opera_cache": "nav_browser",
+    "adobe_logs": "nav_media", "adobe_mediacache": "nav_media",
+    "npm_cache": "nav_dev", "pip_cache": "nav_dev",
+    "jetbrains": "nav_dev", "vscode": "nav_dev",
+    "android_studio": "nav_dev",
+    "steam": "nav_game", "epic": "nav_game", "battlenet": "nav_game",
+    "ea_origin": "nav_game", "ubisoft": "nav_game", "gog": "nav_game",
+    "spotify": "nav_media", "discord": "nav_media", "obs": "nav_media",
+    "slack": "nav_media", "teams": "nav_media",
+    "dropbox": "nav_cloud", "onedrive_logs": "nav_cloud",
+    "baidu": "nav_cloud",
+    "nvidia": "nav_driver", "amd": "nav_driver", "intel": "nav_driver",
+    "wechat": "nav_app",
+}
+
+
 # SidebarItem：v4.0 起由 widgets.NavItem 实现，此处保留旧名以兼容历史引用。
 SidebarItem = NavItem
 
 # 卡片网格间距：_add_row 与 _relayout_cards 必须共用同一值，
-# 否则扫描建卡（4,4）与排序/改列数重排（6,5）后间隙会跳动。
-CARD_GAP_X = 6
-CARD_GAP_Y = 5
+# 否则扫描建卡（10,10）与排序/改列数重排后间隙会跳动。
+CARD_GAP_X = 14
+CARD_GAP_Y = 14
 
 
 class CleanerApp(ctk.CTk):
@@ -95,16 +126,23 @@ class CleanerApp(ctk.CTk):
         self._init_window_geometry()
         self.cfg = load_config()
         self.theme_pref = self.cfg.get("theme", "dark")   # 用户偏好：light/dark/auto
-        self.glass_mode = bool(self.cfg.get("glass_mode", False))
+        self.glass_mode = bool(self.cfg.get("glass_mode", True))
         self.theme_name = (detect_system_theme() if self.theme_pref == "auto"
                            else self.theme_pref)
         apply_theme(self.theme_name)
         ctk.set_appearance_mode(self.theme_name)
         ctk.set_default_color_theme("blue")
         self.configure(fg_color=config.C_BG)
+        # v4.4：毛玻璃是否真正生效（由 apply_backdrop 写入）；决定四周是否留缝
+        self.glass_active = False
+        self._gutter = 0
+        self._brand_photo = None
+        self._aurora_photo = None
 
         self.rules = build_rules()
         self.row_widgets = []
+        self._card_cache = {}
+        self._empty_widget = None
         self.scanning = False
         self.cleaning = False
         self.has_scanned = False
@@ -228,17 +266,34 @@ class CleanerApp(ctk.CTk):
 
     # ---------- 窗口背景 ----------
     def _apply_backdrop(self):
-        """窗口背景：毛玻璃开启时用系统 Acrylic，否则纯色不透明。
+        """窗口背景：内容铺满整个客户区，不再留透明缝隙/外框描边。
 
-        v4.0 起默认关闭毛玻璃（用户反馈卡片彩色边缘 + 追求干净观感）。
+        v4.6：FlClash 桌面端是内容贴边的全幅布局；v4.4/v4.5 四周 12px 的
+        透明玻璃缝隙会在桌面上形成一圈「莫名阴影/边框」。现在 content
+        直接铺满窗口，毛玻璃开关只影响标题栏/系统背景着色（若有），
+        视觉上的液态玻璃由卡片自绘边光、光斑与高光动画承担。
         """
+        active = False
         try:
-            apply_window_backdrop(self, config.C_BG, self.glass_mode)
-            return
+            active = bool(apply_window_backdrop(self, config.C_BG,
+                                                self.glass_mode))
         except Exception:
-            pass
+            active = False
+        self.glass_active = active
+        self._gutter = 0
         try:
             self.configure(fg_color=config.C_BG)
+        except Exception:
+            pass
+        # 标题栏与内容同色（Win11 22H2+；不支持时静默跳过）
+        try:
+            style_titlebar(self, self.theme_name, bg=config.C_BG,
+                           text=config.C_TEXT_2, border=config.C_BG)
+            # 窗口映射完成后再补一次：部分 Windows 版本会丢弃映射前的
+            # DWM 属性，导致标题栏停留在系统默认灰。
+            self.after(160, lambda: style_titlebar(
+                self, self.theme_name, bg=config.C_BG,
+                text=config.C_TEXT_2, border=config.C_BG))
         except Exception:
             pass
 
@@ -246,28 +301,40 @@ class CleanerApp(ctk.CTk):
     def _build_shell(self):
         """按当前主题构建主界面；主题切换时复用。
 
-        v4.0 布局（间距严格取自 T.SP，避免各处魔法数字）：
-          ┌ Header ──────────────────────────────┐  高 76，SURFACE_2
-          ├ Sidebar ┬ Main ──────────────────────┤
-          │ 搜索    │ Toolbar (66, SURFACE_2)     │
-          │ 导航    │ 卡片网格（滚动）             │
-          ├ Status ──────────────────────────────┤  高 56，SURFACE_2
-          └──────────────────────────────────────┘
+        v4.6 布局（FlClash Dashboard · Liquid Glass）：
+          ┌──────────┬────────────────────────────────────┐
+          │ 侧栏 224 │ 页头 58（标题 + 圆图标按钮）        │
+          │ 品牌     │ ┌ 状态 Hero ─┐ ┌指标卡┐┌指标卡┐  │
+          │ 搜索     │ │ 徽章/标题/  │ │文件数││可释放│  │  164
+          │ 分类导航 │ │ 双信息+圆钮 │ │面积图││面积图│  │
+          │ …        │ └────────────┘ └─────┘└─────┘  │
+          │ 安全卡   │ ┌ 操作条（扫描/清理/取消/全选…）┐  │  64
+          │          │ └──────────────────────────────┘  │
+          │          │ 清理项目卡片网格（3 列 × 32 圆角）  │
+          │          │ 状态栏 + 底部 2px 贯通进度线        │
+          └──────────┴────────────────────────────────────┘
         """
         self._apply_backdrop()
-        self.content = ctk.CTkFrame(self, fg_color="transparent")
+        set_ui_scale(self)
+        self.content = ctk.CTkFrame(self, fg_color=config.C_BG,
+                                    corner_radius=0)
         self.content.pack(fill="both", expand=True)
         self.content.lift()
 
-        self._build_header()
         body = ctk.CTkFrame(self.content, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=T.SP.LG, pady=(T.SP.MD, 0))
+        body.pack(fill="both", expand=True)
         self._build_sidebar(body)
         main = ctk.CTkFrame(body, fg_color="transparent")
-        main.pack(side="left", fill="both", expand=True, padx=(T.SP.MD, 0))
+        main.pack(side="left", fill="both", expand=True,
+                  padx=(T.SP.LG, T.SP.XL), pady=(0, 0))
+        self._build_page_header(main)
+        self._build_hero_row(main)
         self._build_toolbar(main)
+        # 先 pack 底部状态栏（side=bottom 优先拿到高度），再让列表区占满剩余，
+        # 否则列表区 expand 会把状态栏挤到窗口外（底部文字被裁切）
+        self._build_status_bar(main)
         self._build_list_area(main)
-        self._build_status_bar()
+        self._sync_hero()
 
     def _toggle_theme(self):
         """循环切换主题：light → dark → auto → light。"""
@@ -303,6 +370,8 @@ class CleanerApp(ctk.CTk):
         """主题切换后整体重建界面，并恢复状态（扫描结果 / 计数 / 进度）。"""
         self.content.destroy()
         self.row_widgets = []
+        self._card_cache = {}
+        self._empty_widget = None
         self._cols = 2
         self._max_cols_cfg = 2
         self._col_width = 480
@@ -313,105 +382,130 @@ class CleanerApp(ctk.CTk):
             self._apply_visible_rules()
             total_count = sum(r.get("_count", 0) for r in self.rules)
             total_size = sum(r.get("_size", 0) for r in self.rules)
-            self.card_count.set_value(f"{total_count:,}", config.C_SUCCESS)
+            self.card_count.set_value(f"{total_count:,}", config.C_TEXT)
             self.card_space.set_value(fmt_size(total_size), config.C_SUCCESS)
+            ncat = len({r.get("cat") for r in self.rules if r.get("cat")})
+            self.card_count.set_sub(f"{ncat} 类清理项")
+            self.card_space.set_sub(
+                f"已选 {sum(1 for it in self.row_widgets if it['variable'].get() == 'on')} 项")
+            self._sync_hero()
             self._set_status("主题已切换；可继续选择或清理扫描结果。")
             self._set_progress(1)
+        else:
+            self._sync_hero()
 
-    # ---------- 头部 ----------
-    def _build_header(self):
-        """顶部栏：应用标识 + 副标题（左），图标按钮组（右）。
+    # ---------- 主区页头 ----------
+    def _build_page_header(self, parent):
+        """主区页头：当前分类标题 + 副标题（左），窗口工具（右）。
 
-        v4.0：高度 76、SURFACE_2 面板、无重边框；右侧图标按钮统一 38×38
-        圆角 10 的「工具条」风格，hover 用强调色低比例混色。
+        v4.5（FlClash）：24pt 粗体页面标题直接落在页面底上，右侧三个
+        primaryContainer 圆形图标按钮（主题 / 设置 / 退出）。
         """
-        hdr = make_card(self.content, fg=config.C_GLASS_2, height=T.H.HEADER)
-        hdr.pack(fill="x", padx=T.SP.LG, pady=(T.SP.LG, 0))
+        hdr = ctk.CTkFrame(parent, fg_color="transparent",
+                           height=T.H.HEADER)
+        hdr.pack(fill="x", pady=(4, 0))
         hdr.pack_propagate(False)
 
         left = ctk.CTkFrame(hdr, fg_color="transparent")
-        left.pack(side="left", fill="y", padx=(T.SP.XL, 0))
-        row = ctk.CTkFrame(left, fg_color="transparent")
-        row.pack(anchor="w", pady=(14, 0))
+        left.pack(side="left", fill="y")
+        self.page_title = ctk.CTkLabel(
+            left, text="全部项目", font=fnt(T.FS.H1, "bold"),
+            text_color=config.C_TEXT, anchor="w")
+        self.page_title.pack(anchor="w", pady=(8, 0))
+        self.page_sub = ctk.CTkLabel(
+            left, text="", font=fnt(T.FS.CAPTION),
+            text_color=config.C_TEXT_3, anchor="w")
+        self.page_sub.pack(anchor="w", pady=(1, 0))
 
-        # 应用标识：圆角方块 + 线性图标（不用 emoji，保证跨设备一致）
-        # v4.3.0：胶囊底加深（0.26→0.34），品牌蓝在深色底上不再发灰
-        badge = ctk.CTkLabel(
-            row, text="", width=42, height=42, corner_radius=T.R.MD,
-            fg_color=_mix_color(config.C_GLASS_2, config.C_PRIMARY, 0.34))
-        badge.pack(side="left", padx=(0, T.SP.MD))
-        logo = ui_icon("empty", 26)
-        if logo is not None:
-            badge.configure(image=logo)
-        else:
-            badge.configure(text="◈", font=fnt(T.FS.H2),
-                            text_color=config.C_PRIMARY)
-
-        col = ctk.CTkFrame(row, fg_color="transparent")
-        col.pack(side="left")
-        title_row = ctk.CTkFrame(col, fg_color="transparent")
-        title_row.pack(anchor="w")
-        ctk.CTkLabel(title_row, text=APP_NAME, font=fnt(T.FS.H1, "bold"),
-                     text_color=config.C_TEXT, anchor="w").pack(side="left")
-        ctk.CTkLabel(
-            title_row, text=VERSION, font=fnt(T.FS.MICRO, "bold"),
-            text_color=config.C_PRIMARY,
-            fg_color=_mix_color(config.C_GLASS_2, config.C_PRIMARY, 0.20),
-            corner_radius=T.R.PILL, padx=7, pady=1).pack(side="left", padx=(9, 0))
-        ctk.CTkLabel(
-            col, text="清理系统与应用缓存 / 临时 / 日志 · 绝不触碰个人文件",
-            font=fnt(T.FS.CAPTION), text_color=config.C_TEXT_3,
-            anchor="w").pack(anchor="w", pady=(3, 0))
-
-        # 右侧工具条
         right = ctk.CTkFrame(hdr, fg_color="transparent")
-        right.pack(side="right", padx=(0, T.SP.XL), pady=T.SP.XL)
+        right.pack(side="right", fill="y", pady=(11, 0))
         theme_icon = {"light": "sun", "dark": "moon", "auto": "sun_moon"}.get(
             self.theme_pref, "moon")
-        for icon, cmd, tip, accent in (
-            (theme_icon, self._toggle_theme, "切换主题（浅色 / 深色 / 跟随系统）",
-             config.C_PRIMARY),
-            ("settings", self._open_settings, "打开设置", config.C_INFO),
-            ("power", self._on_close, "退出程序", config.C_DANGER),
+        for icon, cmd, tip in (
+            (theme_icon, self._toggle_theme, "切换主题（浅色 / 深色 / 跟随系统）"),
+            ("settings", self._open_settings, "打开设置"),
+            ("power", self._on_close, "退出程序"),
         ):
-            b = glass_btn(right, "", cmd, accent=accent, kind="icon",
-                          width=38, height=38, parent_bg=config.C_GLASS_2,
-                          icon=icon, icon_size=19)
+            b = glass_btn(right, "", cmd, kind="icon", variant="tonal",
+                          accent=config.C_PRIMARY, width=36, height=36,
+                          parent_bg=config.C_BG, icon=icon, icon_size=20)
             b.pack(side="left", padx=(T.SP.SM, 0))
             Tooltip(b, tip)
         self.btn_theme = right.winfo_children()[0]
         self.btn_settings = right.winfo_children()[1]
         self.btn_exit = right.winfo_children()[2]
+        self._sync_page_header()
+
+    def _sync_page_header(self):
+        """页头标题/副标题跟随分类、搜索与扫描结果实时更新。"""
+        try:
+            if not getattr(self, "page_title", None):
+                return
+            if self._current_cat is None:
+                title = "全部项目"
+            else:
+                title = CAT_META.get(self._current_cat,
+                                     ("", self._current_cat, ""))[1]
+            if self._search_text:
+                title = f"搜索结果 · {title}"
+            self.page_title.configure(text=title)
+            rules = self._visible_rules if self.has_scanned else self.rules
+            ncat = len({r.get("cat") for r in rules if r.get("cat")})
+            if self.has_scanned:
+                count = sum(r.get("_count", 0) for r in rules)
+                size = sum(r.get("_size", 0) for r in rules)
+                sub = f"{ncat} 类 · {count:,} 个文件 · {fmt_size(size)}"
+            else:
+                sub = f"{ncat} 类清理项 · 点击「开始扫描」分析 C 盘垃圾"
+            if self._search_text:
+                sub = f"{len(rules)} 项匹配 · {sub}"
+            self.page_sub.configure(text=sub)
+        except Exception:
+            pass
 
     # ---------- 侧边栏 ----------
     def _build_sidebar(self, parent):
-        """左侧导航：搜索框 + 分类列表 + 底部信息。
+        """左侧导航：品牌 + 搜索 + 分类 + 安全提示。
 
-        v4.0：整体 SURFACE_2 面板；导航项选中 = 淡强调底 + 左侧 3px 竖条。
-        搜索框用 CTkEntry 自带圆角 + 描边（不叠加自绘描边，避免重复边框）。
+        v4.5（FlClash）：侧栏 chrome 面板（比主区略亮），导航项 40px 高，
+        选中为 8% onSurface 底 + 3px 主色竖条；搜索框胶囊聚焦描边。
         """
-        wrap = ctk.CTkFrame(parent, fg_color=config.C_GLASS_2,
-                            corner_radius=T.R.LG, width=224)
+        self._side_items = {}
+        wrap = ctk.CTkFrame(parent, fg_color=config.C_SIDEBAR, width=224,
+                            corner_radius=0)
         wrap.pack(side="left", fill="y")
         wrap.pack_propagate(False)
-        draw_card_shell(wrap, fg=config.C_GLASS_2, radius=T.R.LG,
-                        border=config.C_GLASS_BORDER, hl=False, shadow=False)
 
-        # 标题
-        ctk.CTkLabel(wrap, text="清理分类", font=fnt(T.FS.H3, "bold"),
-                     text_color=config.C_TEXT, anchor="w").pack(
-            fill="x", padx=T.SP.LG, pady=(T.SP.LG, T.SP.SM))
+        # ---- 品牌行 ----
+        brand = ctk.CTkFrame(wrap, fg_color="transparent")
+        brand.pack(fill="x", padx=T.SP.LG, pady=(T.SP.LG, T.SP.MD))
+        logo = ctk.CTkLabel(brand, text="", width=36, height=36,
+                            fg_color=config.C_SIDEBAR)
+        photo = self._load_photo("brand_40.png", 36)
+        if photo is not None:
+            logo.configure(image=photo)
+        else:
+            icon = ui_icon("empty", 24)
+            if icon is not None:
+                logo.configure(image=icon)
+        logo.pack(side="left", padx=(0, T.SP.MD))
+        col = ctk.CTkFrame(brand, fg_color="transparent")
+        col.pack(side="left", fill="y")
+        ctk.CTkLabel(col, text="C 盘清理", font=fnt(T.FS.H2, "bold"),
+                     text_color=config.C_TEXT, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(col, text=f"{VERSION} · 安全清理", font=fnt(T.FS.MICRO),
+                     text_color=config.C_TEXT_3, anchor="w").pack(anchor="w")
 
-        # 搜索框：图标 + 输入（CTkEntry 自带描边圆角）
-        sbox = ctk.CTkFrame(wrap, fg_color=config.C_GLASS_3,
-                            corner_radius=T.R.MD, height=T.H.INPUT)
-        sbox.pack(fill="x", padx=T.SP.MD, pady=(0, T.SP.SM))
+        # ---- 搜索（胶囊，聚焦时描边提亮）----
+        sbox = ctk.CTkFrame(wrap, fg_color=config.C_INPUT,
+                            corner_radius=T.H.INPUT // 2,
+                            height=T.H.INPUT, border_width=1,
+                            border_color=config.C_INPUT)
+        sbox.pack(fill="x", padx=T.SP.MD, pady=(0, T.SP.MD))
         sbox.pack_propagate(False)
-        draw_card_shell(sbox, fg=config.C_GLASS_3, radius=T.R.MD,
-                        border=config.C_LINE_3, hl=False, shadow=False)
-        s_icon = ui_icon("search", 15)
+        s_icon = ui_icon("search", 20)
         if s_icon is not None:
-            ctk.CTkLabel(sbox, text="", image=s_icon, width=16).pack(
+            ctk.CTkLabel(sbox, text="", image=s_icon, width=20).pack(
                 side="left", padx=(T.SP.MD, 2))
         else:
             ctk.CTkLabel(sbox, text="⌕", font=fnt(T.FS.H3),
@@ -419,36 +513,78 @@ class CleanerApp(ctk.CTk):
                 side="left", padx=(T.SP.MD, 2))
         self.search_var = ctk.StringVar(value=getattr(self, "_search_raw", ""))
         self.search_var.trace_add("write", lambda *_: self._on_search_change())
+        # 注意：不给 CTkEntry 传 textvariable —— customtkinter 的占位符逻辑
+        # 只认「textvariable 为 None 或空字符串」，传 StringVar 会导致
+        # placeholder 永不激活（搜索框看起来是空的）。这里手动做双向同步。
         self.search_entry = ctk.CTkEntry(
-            sbox, textvariable=self.search_var,
+            sbox,
             placeholder_text="搜索清理项", font=fnt(T.FS.BODY_S),
-            height=T.H.INPUT - 8, fg_color="transparent", border_width=0,
+            height=T.H.INPUT - 6, fg_color="transparent", border_width=0,
             text_color=config.C_TEXT, corner_radius=0)
+        _raw0 = getattr(self, "_search_raw", "")
+        if _raw0:
+            # 先撤掉 CTk 的占位符（占位符是真实插入的文本，不清掉会变成
+            # “关键词 + 搜索清理项”），再回填上次的搜索词。
+            try:
+                self.search_entry._deactivate_placeholder()
+            except Exception:
+                pass
+            self.search_entry.insert(0, _raw0)
+        self.search_entry.bind(
+            "<KeyRelease>",
+            lambda _e: self.search_var.set(self.search_entry.get()), add="+")
         self.search_entry.pack(side="left", fill="both", expand=True,
-                               padx=(2, T.SP.SM))
+                               padx=(2, T.SP.MD))
 
-        # 底部信息：先 pack（side=bottom），保证它在导航区之前占据空间，
-        # 否则 nav_scroll 的 expand=True 会把它挤出可视区。
-        about = ctk.CTkFrame(wrap, fg_color="transparent", height=46)
-        about.pack(side="bottom", fill="x")
-        about.pack_propagate(False)
-        ctk.CTkLabel(about, text=f"{VERSION} · by {AUTHOR}",
-                     font=fnt(T.FS.MICRO), text_color=config.C_TEXT_4,
-                     anchor="w").pack(fill="x", padx=T.SP.LG, pady=(T.SP.MD, 0))
-        ctk.CTkLabel(about, text="安全清理 · 可恢复",
-                     font=fnt(T.FS.MICRO), text_color=config.C_TEXT_4,
-                     anchor="w").pack(fill="x", padx=T.SP.LG, pady=(2, T.SP.SM))
+        def _focus_in(_e=None):
+            try:
+                sbox.configure(border_color=config.C_PRIMARY)
+            except Exception:
+                pass
 
-        # 导航滚动区（expand 填满剩余空间）
+        def _focus_out(_e=None):
+            try:
+                sbox.configure(border_color=config.C_INPUT)
+            except Exception:
+                pass
+
+        for w in (self.search_entry,):
+            w.bind("<FocusIn>", _focus_in, add="+")
+            w.bind("<FocusOut>", _focus_out, add="+")
+
+        # ---- 底部安全卡（先 pack，保证不被导航区挤掉）----
+        foot = ctk.CTkFrame(wrap, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", padx=T.SP.MD, pady=(T.SP.SM, T.SP.MD))
+        safe = make_card(foot, fg=config.C_CARD, radius=T.R.LG,
+                         border=None, hl=False, shadow=False)
+        safe.pack(fill="x")
+        srow = ctk.CTkFrame(safe, fg_color="transparent")
+        srow.pack(fill="x", padx=T.SP.MD, pady=T.SP.MD)
+        shield = ui_icon("safe", 20)
+        if shield is not None:
+            ctk.CTkLabel(srow, text="", image=shield).pack(
+                side="left", padx=(0, T.SP.SM))
+        scol = ctk.CTkFrame(srow, fg_color="transparent")
+        scol.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(scol, text="安全清理", font=fnt(T.FS.BODY_S, "bold"),
+                     text_color=config.C_TEXT, anchor="w").pack(anchor="w")
+        ctk.CTkLabel(scol, text="只清缓存 · 不碰个人文件",
+                     font=fnt(T.FS.MICRO), text_color=config.C_TEXT_3,
+                     anchor="w").pack(anchor="w")
+        ctk.CTkLabel(foot, text=f"{VERSION} · by {AUTHOR}",
+                     font=fnt(T.FS.MICRO), text_color=config.C_TEXT_4,
+                     anchor="w").pack(fill="x", padx=T.SP.XS, pady=(T.SP.XS, 0))
+
+        # ---- 导航滚动区 ----
         nav_scroll = ctk.CTkScrollableFrame(
-            wrap, fg_color="transparent",
-            scrollbar_button_color=config.C_GLASS_3,
-            scrollbar_button_hover_color=config.C_LINE_3)
+            wrap, fg_color="transparent", corner_radius=0,
+            scrollbar_button_color=config.C_SIDEBAR,
+            scrollbar_button_hover_color=config.C_RIM)
         nav_scroll.pack(fill="both", expand=True, padx=(T.SP.SM, 2))
 
         ctk.CTkLabel(nav_scroll, text="总览", font=fnt(T.FS.MICRO, "bold"),
-                     text_color=config.C_TEXT_4, anchor="w").pack(
-            fill="x", padx=T.SP.SM, pady=(T.SP.SM, 2))
+                     text_color=config.C_TEXT_3, anchor="w").pack(
+            fill="x", padx=T.SP.SM, pady=(T.SP.XS, 2))
         self._all_item = NavItem(
             nav_scroll, "nav_all", "全部项目",
             lambda: self._select_cat(None), active=(self._current_cat is None),
@@ -462,7 +598,7 @@ class CleanerApp(ctk.CTk):
                 seen.append(c)
         if seen:
             ctk.CTkLabel(nav_scroll, text="分类", font=fnt(T.FS.MICRO, "bold"),
-                         text_color=config.C_TEXT_4, anchor="w").pack(
+                         text_color=config.C_TEXT_3, anchor="w").pack(
                 fill="x", padx=T.SP.SM, pady=(T.SP.MD, 2))
         for cat in seen:
             icon, name, _static_color = CAT_META.get(
@@ -471,6 +607,25 @@ class CleanerApp(ctk.CTk):
                 nav_scroll, icon, name, lambda c=cat: self._select_cat(c),
                 active=(cat == self._current_cat),
                 accent=_cat_accent(cat))
+
+    def _load_photo(self, name, size=None):
+        """从 icons/ui 加载静态 PNG（品牌图/柔光图），按 DPI 物理像素缩放。"""
+        try:
+            p = os.path.join(resource_dir(), "ui", name)
+            if not os.path.isfile(p):
+                return None
+            if size:
+                with open(p, "rb") as f:
+                    photo = image_from_png(f.read(), size)
+            else:
+                photo = tk.PhotoImage(file=p)
+            if name.startswith("aurora"):
+                self._aurora_photo = photo
+            else:
+                self._brand_photo = photo
+            return photo
+        except Exception:
+            return None
 
     def _on_search_change(self, *_):
         """搜索防抖：连续输入时只在停顿 200ms 后重建一次卡片。"""
@@ -496,6 +651,7 @@ class CleanerApp(ctk.CTk):
             self._search_text = self._search_raw.strip().lower()
             self._apply_visible_rules()
             self._refresh_sel_buttons()
+            self._sync_page_header()
         except Exception:
             pass
 
@@ -516,6 +672,7 @@ class CleanerApp(ctk.CTk):
             item.set_active(key == cat)
         self._apply_visible_rules()
         self._refresh_sel_buttons()
+        self._sync_page_header()
 
     def _sync_sidebar_counts(self):
         """扫描结果汇总到侧边栏（未扫描显示 —）。"""
@@ -540,141 +697,287 @@ class CleanerApp(ctk.CTk):
                     item.set_count("—")
         except Exception:
             pass
+        self._sync_page_header()
 
-    # ---------- 工具栏 ----------
+    # ---------- 仪表盘顶部：状态 Hero + 两张指标卡 ----------
+    def _build_hero_row(self, parent):
+        """FlClash Dashboard 顶行：状态大卡（2 份宽）+ 已发现文件 + 预计可释放。"""
+        row = ctk.CTkFrame(parent, fg_color="transparent", height=T.H.HERO)
+        row.pack(fill="x", pady=(0, T.SP.MD))
+        row.pack_propagate(False)
+        row.grid_columnconfigure(0, weight=2, uniform="hero")
+        row.grid_columnconfigure(1, weight=1, uniform="hero")
+        row.grid_columnconfigure(2, weight=1, uniform="hero")
+        row.grid_rowconfigure(0, weight=1)
+
+        self.hero = HeroStatusCard(row, command=self._hero_action,
+                                   accent=config.C_PRIMARY)
+        self.hero.grid(row=0, column=0, sticky="nsew", padx=(0, T.SP.MD))
+
+        self.card_count = Metric(row, "已发现文件", icon="file",
+                                 accent=config.C_PRIMARY)
+        self.card_count.grid(row=0, column=1, sticky="nsew",
+                             padx=(0, T.SP.MD))
+        self.card_count.set_sub("等待扫描")
+
+        self.card_space = Metric(row, "预计可释放", icon="drive",
+                                 accent=config.C_SUCCESS)
+        self.card_space.grid(row=0, column=2, sticky="nsew")
+        self.card_space.set_sub("等待扫描")
+
+        # 兼容旧引用（清理/扫描状态更新这两个标签）
+        self.summary_label = self.card_count.value
+        self.metric_label = self.card_space.value
+
+    def _hero_action(self):
+        """大圆形主按钮：按当前状态切换 扫描 / 清理 / 取消。"""
+        if self.scanning or self.cleaning:
+            self._request_cancel()
+        elif self.has_scanned:
+            self.start_clean()
+        else:
+            self.start_scan()
+
+    def _sync_hero(self):
+        """同步顶部状态卡（徽章 / 标题 / 圆按钮 / C 盘容量）与状态。"""
+        try:
+            hero = getattr(self, "hero", None)
+            if hero is None or not hero.winfo_exists():
+                return
+            try:
+                import shutil as _shutil
+                _total, _used, _free = _shutil.disk_usage("C:\\")
+                ratio = (_used / _total) if _total else 0.0
+                info_a = ("C 盘已用", f"{ratio * 100:.0f}%")
+                info_b = ("可用空间", fmt_size(_free))
+            except Exception:
+                info_a = ("C 盘已用", "—")
+                info_b = ("可用空间", "—")
+            if self.cleaning:
+                hero.update_content(
+                    title="正在清理…",
+                    subtitle="仅删除已勾选的缓存 / 日志 / 临时文件",
+                    badge="清理中", tone="warn",
+                    info_a=info_a, info_b=info_b,
+                    action_icon="cancel", action_state="normal", busy=True)
+            elif self.scanning:
+                hero.update_content(
+                    title="正在分析 C 盘…",
+                    subtitle="系统缓存 · 临时文件 · 日志 · 更新安装包",
+                    badge="扫描中", tone="primary",
+                    info_a=info_a, info_b=info_b,
+                    action_icon="cancel", action_state="normal", busy=True)
+            elif self.has_scanned:
+                rules = (self._visible_rules if self._visible_rules
+                         else self.rules)
+                total_count = sum(r.get("_count", 0) for r in rules)
+                total_size = sum(r.get("_size", 0) for r in rules)
+                if total_count > 0:
+                    hero.update_content(
+                        title=f"发现 {fmt_size(total_size)} 可释放",
+                        subtitle=f"{len(rules)} 类项目 · {total_count:,} 个文件待清理",
+                        badge="扫描完成", tone="ok",
+                        info_a=info_a, info_b=info_b,
+                        action_icon="clean", action_state="normal",
+                        busy=False)
+                else:
+                    hero.update_content(
+                        title="C 盘很干净",
+                        subtitle="未发现可清理的缓存与临时文件",
+                        badge="无需清理", tone="ok",
+                        info_a=info_a, info_b=info_b,
+                        action_icon="check", action_state="normal",
+                        busy=False)
+            else:
+                hero.update_content(
+                    title="安全清理 C 盘垃圾",
+                    subtitle="系统缓存 · 临时文件 · 日志 · 更新安装包",
+                    badge="就绪", tone="idle",
+                    info_a=info_a, info_b=info_b,
+                    action_icon="scan", action_state="normal", busy=False)
+        except Exception:
+            pass
+
+    # ---------- 控制行（FlClash OutboundModeBar 风格：操作卡 + 两个开关磁贴） ----------
     def _build_toolbar(self, parent):
-        """主操作栏：核心操作（扫描/清理/取消） | 编辑（全选/全不选） | 统计指标。
+        """控制行：宽操作卡（连接按钮组）+ 两个开关磁贴，对齐 FlClash 控制行。"""
+        row = ctk.CTkFrame(parent, fg_color="transparent", height=T.H.CONTROL)
+        row.pack(fill="x", pady=(0, T.SP.MD))
+        row.pack_propagate(False)
+        row.grid_columnconfigure(0, weight=2, uniform="ctrl")
+        row.grid_columnconfigure(1, weight=1, uniform="ctrl")
+        row.grid_columnconfigure(2, weight=1, uniform="ctrl")
+        row.grid_rowconfigure(0, weight=1)
 
-        v4.0：高 66、SURFACE_2 面板；分组之间用 1px 极弱分隔线；
-        统计指标改用 StatCard（图标胶囊 + 大号数值 + 小标签）。
-        """
-        bar = make_card(parent, fg=config.C_GLASS_2, height=T.H.TOOLBAR)
-        bar.pack(fill="x", pady=(0, T.SP.SM))
-        bar.pack_propagate(False)
-        # 重建（主题切换）时复位：新控件必须重新走一次降级判断。
-        # _toolbar_w 也要清 —— 否则同尺寸窗口下首个 Configure 会被判为
-        # “宽度未变”而跳过，统计卡保持默认铺开，窄窗口下溢出。
+        ops = make_card(row, fg=config.C_CARD, radius=T.R.XXL,
+                        border=config.C_CARD)
+        ops.grid(row=0, column=0, sticky="nsew", padx=(0, T.SP.MD))
+        inner = ctk.CTkFrame(ops, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=14, pady=10)
+
+        lead = ctk.CTkFrame(inner, fg_color="transparent")
+        lead.pack(side="left", padx=(0, 12))
+        tile = ctk.CTkLabel(lead, text="", width=30, height=30,
+                            corner_radius=T.R.MD,
+                            fg_color=_mix_color(config.C_CARD,
+                                                config.C_PRIMARY, 0.16))
+        tile.pack(side="left", padx=(0, 9))
+        img = ui_icon("nav_all", 16, tint="accent")
+        if img is not None:
+            tile.configure(image=img)
+        ctk.CTkLabel(lead, text="操作", font=fnt(T.FS.BODY_S, "bold"),
+                     text_color=config.C_TEXT_2, anchor="w").pack(side="left")
+
+        # v4.6.8：去掉按钮组背后的灰色轨道（用户反馈像一块奇怪阴影），
+        # 按钮直接落在白色操作卡上；ghost 按钮以卡片底色为基色。
+        track = ctk.CTkFrame(inner, fg_color="transparent")
+        track.pack(side="left", fill="y")
+        core = ctk.CTkFrame(track, fg_color="transparent")
+        core.pack(fill="both", expand=True, padx=0, pady=0)
+
+        self.toolbar_inner = inner
+        self.toolbar_core = core
+        self.toolbar_edit = core
+        self.toolbar_stats = ctk.CTkFrame(inner, fg_color="transparent")
+        self.toolbar_hint = ctk.CTkFrame(inner, fg_color="transparent")
         self._toolbar_stats_mode = None
         self._toolbar_w = None
 
-        inner = ctk.CTkFrame(bar, fg_color="transparent")
-        inner.pack(fill="both", expand=True, padx=T.SP.MD, pady=T.SP.MD)
+        self.btn_scan = glass_btn(core, "扫描", self.start_scan,
+                                  accent=config.C_PRIMARY, kind="md",
+                                  variant="solid", parent_bg=config.C_CARD,
+                                  width=72, height=36, corner_radius=12, icon="scan",
+                                  icon_size=18)
+        self.btn_scan.pack(side="left", padx=(0, 2))
+        Tooltip(self.btn_scan, "开始扫描 C 盘垃圾")
 
-        # ---- 核心操作 ----
-        core = ctk.CTkFrame(inner, fg_color="transparent")
-        core.pack(side="left")
-        self.btn_scan = glass_btn(core, "开始扫描", self.start_scan,
-                                  accent=config.C_PRIMARY, kind="lg",
-                                  parent_bg=config.C_GLASS_2, solid=True,
-                                  icon="scan", icon_size=19)
-        self.btn_scan.pack(side="left", padx=(0, T.SP.SM))
-
-        self.btn_clean = glass_btn(core, "清理选中", self.start_clean,
-                                   accent=config.C_WARN, kind="lg",
-                                   parent_bg=config.C_GLASS_2, solid=True,
-                                   icon="clean", icon_size=19)
-        self.btn_clean.pack(side="left", padx=(0, T.SP.SM))
+        self.btn_clean = glass_btn(core, "清理", self.start_clean,
+                                   accent=config.C_PRIMARY, kind="md",
+                                   variant="ghost", parent_bg=config.C_CARD,
+                                   width=62, height=36, corner_radius=12, icon="clean",
+                                   icon_size=18)
+        self.btn_clean.pack(side="left", padx=(0, 2))
+        Tooltip(self.btn_clean, "清理已勾选项目")
 
         self.btn_cancel = glass_btn(core, "取消", self._request_cancel,
                                     accent=config.C_DANGER, kind="md",
-                                    parent_bg=config.C_GLASS_2,
-                                    icon="cancel", icon_size=17, state="disabled")
-        self.btn_cancel.pack(side="left")
+                                    variant="ghost", parent_bg=config.C_CARD,
+                                    width=58, height=36, corner_radius=12, icon="cancel",
+                                    icon_size=18, state="disabled")
+        self.btn_cancel.pack(side="left", padx=(0, 2))
 
-        # ---- 分隔线 ----
-        self.toolbar_sep = ctk.CTkFrame(inner, fg_color=config.C_LINE_2, width=1)
-        self.toolbar_sep.pack(side="left", fill="y", padx=T.SP.LG, pady=2)
-
-        # ---- 编辑组 ----
-        edit = ctk.CTkFrame(inner, fg_color="transparent")
-        edit.pack(side="left")
-        self.btn_all = glass_btn(edit, "全选", lambda: self._set_all(True),
+        self.btn_all = glass_btn(core, "全选", lambda: self._set_all(True),
                                  accent=config.C_PRIMARY, kind="md",
-                                 parent_bg=config.C_GLASS_2,
-                                 icon="sel_all_off", icon_size=17)
-        self.btn_all.pack(side="left", padx=(0, T.SP.SM))
-        self.btn_none = glass_btn(edit, "全不选", lambda: self._set_all(False),
+                                 variant="ghost", parent_bg=config.C_CARD,
+                                 width=64, height=36, corner_radius=12, icon="sel_all_off",
+                                 icon_size=18)
+        self.btn_all.pack(side="left", padx=(0, 2))
+
+        self.btn_none = glass_btn(core, "全不选", lambda: self._set_all(False),
                                   accent=config.C_TEXT_4, kind="md",
-                                  parent_bg=config.C_GLASS_2,
-                                  icon="sel_none_off", icon_size=17)
+                                  variant="ghost", parent_bg=config.C_CARD,
+                                  width=78, height=36, corner_radius=12, icon="sel_none_off",
+                                  icon_size=18)
         self.btn_none.pack(side="left")
 
-        # ---- 右侧指标卡 ----
-        # 指标卡按可用宽度自适应（宽→两张 / 中→一张 / 窄→隐藏）：
-        # 空间不足时 pack 会把统计卡压扁甚至挤出边界（文字重叠、被裁切），
-        # 表现为"改变窗口宽度后工具栏排布乱"，故按剩余宽度显式降级。
-        self.toolbar_inner = inner
-        self.toolbar_core = core
-        self.toolbar_edit = edit
-        self.toolbar_stats = ctk.CTkFrame(inner, fg_color="transparent")
-        self.toolbar_stats.pack(side="right")
-        self.card_count = StatCard(self.toolbar_stats, "file", "已发现文件",
-                                   color=config.C_PRIMARY, width=152)
-        self.card_count.pack(side="left", padx=(0, T.SP.SM))
-        self.card_space = StatCard(self.toolbar_stats, "drive", "预计可释放",
-                                   color=config.C_SUCCESS, width=152)
-        self.card_space.pack(side="left")
-        # 兼容旧引用（对话框与主题切换里更新这两个标签）
-        self.summary_label = self.card_count.value
-        self.metric_label = self.card_space.value
-        inner.bind("<Configure>", self._on_toolbar_configure, add="+")
+        # 两个 FlClash 风格开关磁贴（对应 System proxy / TUN 位）
+        self._recycle_tile, self.toggle_recycle, self._recycle_sub = \
+            self._make_toggle_tile(
+                row, icon="trash", title="到回收站",
+                subtitle="可从回收站恢复" if self.cfg.get("recycle_mode")
+                else "直接永久删除",
+                value=bool(self.cfg.get("recycle_mode", False)),
+                command=self._quick_toggle_recycle)
+        self._recycle_tile.grid(row=0, column=1, sticky="nsew",
+                                padx=(0, T.SP.MD))
 
-    def _on_toolbar_configure(self, event):
-        """工具栏响应式：按剩余宽度决定显示几张指标卡（防挤压/裁切）。
+        self._glass_tile, self.toggle_glass, self._glass_sub = \
+            self._make_toggle_tile(
+                row, icon="half_circle", title="窗口毛玻璃",
+                subtitle="已开启" if self.cfg.get("glass_mode", True)
+                else "已关闭",
+                value=bool(self.cfg.get("glass_mode", True)),
+                command=self._quick_toggle_glass)
+        self._glass_tile.grid(row=0, column=2, sticky="nsew")
 
-        注意 CTkFrame 的 bind 会转发到内部 canvas，event.widget 是 canvas
-        而非 toolbar_inner 本身，故此处只按宽度判断（并防重复计算）。
-        """
+    def _make_toggle_tile(self, parent, *, icon, title, subtitle, value,
+                          command):
+        """FlClash 开关磁贴：图标 + 标题/副标题 + Toggle。"""
+        card = make_card(parent, fg=config.C_CARD, radius=T.R.XXL,
+                         border=config.C_CARD)
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=16, pady=10)
+        tile = ctk.CTkLabel(
+            inner, text="", width=32, height=32, corner_radius=T.R.MD,
+            fg_color=_mix_color(config.C_CARD, config.C_PRIMARY, 0.16))
+        tile.pack(side="left", padx=(0, 10))
+        img = ui_icon(icon, 17, tint="accent")
+        if img is not None:
+            tile.configure(image=img)
+        col = ctk.CTkFrame(inner, fg_color="transparent")
+        col.pack(side="left", fill="both", expand=True)
+        ctk.CTkLabel(col, text=title, font=fnt(T.FS.BODY_S, "bold"),
+                     text_color=config.C_TEXT, anchor="w").pack(anchor="w")
+        sub_lbl = ctk.CTkLabel(col, text=subtitle, font=fnt(T.FS.MICRO),
+                               text_color=config.C_TEXT_3, anchor="w")
+        sub_lbl.pack(anchor="w")
+        sw = Toggle(inner, value=value, bg=config.C_CARD, command=command)
+        sw.pack(side="right", padx=(8, 0))
+        return card, sw, sub_lbl
+
+    def _quick_toggle_recycle(self, val):
+        if self.scanning or self.cleaning:
+            try:
+                self.toggle_recycle.set(not bool(val))
+            except Exception:
+                pass
+            return
+        self.cfg["recycle_mode"] = bool(val)
+        save_config(self.cfg)
         try:
-            avail = event.width
-            if avail == getattr(self, "_toolbar_w", None):
-                return
-            self._toolbar_w = avail
-            need = (self.toolbar_core.winfo_reqwidth()
-                    + self.toolbar_sep.winfo_reqwidth()
-                    + self.toolbar_edit.winfo_reqwidth())
-            gap = T.SP.LG * 2 + T.SP.SM          # 分隔线两侧留白 + 与指标卡间距
-            factor = self._scaling_factor()
-            one = int(152 * factor)
-            room = avail - need - int(gap * factor)
-            if room >= one * 2 + int(T.SP.SM * factor):
-                want = "both"
-            elif room >= one:
-                want = "one"
-            else:
-                want = "none"
-            if want == getattr(self, "_toolbar_stats_mode", None):
-                return
-            self._toolbar_stats_mode = want
-            self.card_count.pack_forget()
-            self.card_space.pack_forget()
-            if want == "both":
-                self.card_count.pack(side="left", padx=(0, T.SP.SM))
-                self.card_space.pack(side="left")
-            elif want == "one":
-                self.card_count.pack(side="left")
+            self._recycle_sub.configure(
+                text="可从回收站恢复" if val else "直接永久删除")
         except Exception:
             pass
+        self._set_status("删除方式：到回收站" if val else "删除方式：直接永久删除",
+                         config.C_PRIMARY)
+
+    def _quick_toggle_glass(self, val):
+        if self.scanning or self.cleaning:
+            try:
+                self.toggle_glass.set(not bool(val))
+            except Exception:
+                pass
+            return
+        self.cfg["glass_mode"] = bool(val)
+        self.glass_mode = bool(val)
+        save_config(self.cfg)
+        try:
+            self.after(10, self._rebuild_ui)
+        except Exception:
+            pass
+
+    def _on_toolbar_configure(self, event):
+        """兼容保留（控制行已改为 grid 响应式，不再需要手动隐藏提示）。"""
+        return
 
     # ---------- 列表区 ----------
     def _build_list_area(self, parent):
         """卡片网格滚动区 + 欢迎页叠层。
 
-        v4.0：滚动区底色 = BG（比面板更深一档），卡片用 SURFACE，
-        形成明确的「面板浮在背景上」层次；卡片间隙也不再透出窗口背景。
-
-        欢迎页不放进滚动区 —— 否则会被内容高度 shrink-wrap 导致无法居中。
-        改为在滚动区父容器上加一层 ``place`` 叠层，始终相对**可视区**居中。
+        v4.5（FlClash）：滚动区直接落在页面底上，去掉了操作行下的硬分隔线；
+        清理项卡片与操作卡同为大圆角（32）CARD 面板，用 16px 间距分列。
         """
         # 外层容器：承载「滚动区」与「欢迎页叠层」两个兄弟组件
         self.list_area = ctk.CTkFrame(parent, fg_color="transparent")
-        self.list_area.pack(fill="both", expand=True, pady=(0, T.SP.SM))
+        self.list_area.pack(fill="both", expand=True, pady=(0, 0))
 
         self.scroll = ctk.CTkScrollableFrame(
-            self.list_area, fg_color=config.C_BG_ALT, corner_radius=T.R.MD,
-            scrollbar_button_color=config.C_GLASS_3,
-            scrollbar_button_hover_color=config.C_LINE_3)
+            self.list_area, fg_color="transparent", corner_radius=0,
+            scrollbar_button_color=config.C_BG,
+            scrollbar_button_hover_color=config.C_RIM)
         self.scroll.pack(fill="both", expand=True)
+        self._install_light_scrollbar()
 
         self.list_container = ctk.CTkFrame(self.scroll, fg_color="transparent")
         self.list_container.pack(fill="both", expand=True)
@@ -684,11 +987,31 @@ class CleanerApp(ctk.CTk):
 
         # 欢迎页叠层（初始隐藏，未扫描时显示）
         self.welcome_layer = ctk.CTkFrame(
-            self.list_area, fg_color=config.C_BG_ALT, corner_radius=T.R.MD)
+            self.list_area, fg_color=config.C_BG, corner_radius=0)
         self._welcome_inner = None
 
         if not self.has_scanned:
             self._show_empty_hint()
+
+    def _list_visible_width(self):
+        """列表可视宽度（无需 update_idletasks 强制刷几何）。"""
+        try:
+            la = self.list_area.winfo_width()
+            if la > 80:
+                sbw = getattr(self, "_sb_w", None)
+                if sbw is None:
+                    try:
+                        sc = float(ctk.ScalingTracker.get_window_scaling(self))
+                    except Exception:
+                        sc = 1.0
+                    sbw = int(round(16 * sc)) + 1
+                return max(60, la - int(sbw))
+        except Exception:
+            pass
+        try:
+            return int(self.scroll._parent_canvas.winfo_width())
+        except Exception:
+            return 0
 
     def _scaling_factor(self):
         """当前窗口的 DPI 缩放系数（物理像素 / CTk 逻辑单位）。"""
@@ -801,38 +1124,127 @@ class CleanerApp(ctk.CTk):
             pass
 
     def _fast_scrollbar_sync(self, start, view_frac):
-        """轻量同步滚动条滑块位置（替代 CTkScrollbar.set 的整条重绘）。
-
-        只更新 canvas 上现有的 scrollbar item 坐标，不重建路径、
-        不重算字体字形，因此开销恒定且极小。失败时回落标准 set()。
-        """
+        """轻量同步滚动条滑块（自绘细滚动条，<0.2ms）。"""
         try:
-            sb = getattr(self.scroll, "_scrollbar", None)
+            if getattr(self, "_sb_canvas", None) is not None:
+                self._sb_draw(start, view_frac)
+        except Exception:
+            pass
+
+    # ---------- 自绘细滚动条（替代 CTkScrollbar 的重量级 _draw + 嵌套 update） ----------
+    def _install_light_scrollbar(self):
+        try:
+            scroll = self.scroll
+            sb = getattr(scroll, "_scrollbar", None)
             if sb is None:
                 return
-            cv = sb._canvas
-            w = sb._current_width
-            h = sb._current_height
-            if w <= 0 or h <= 0:
-                return
-            sp = sb._border_spacing
-            # 与 CTkScrollbar._draw 的几何一致（竖直方向）
-            _, end_c = sb._get_scrollbar_values_for_minimum_pixel_size()
-            y0 = start * h + sp
-            y1 = min(h - sp, (start + view_frac) * h - sp)
-            if y1 - y0 < 1.0:
-                y1 = y0 + 1.0
-            ids = cv.find_withtag("scrollbar_parts")
-            if ids:
-                for i in ids:
-                    cv.coords(i, w - sp, y0, sp, y1)
-                return
-            sb.set(start, start + view_frac)
-        except Exception:
+            master = sb.master
             try:
-                self.scroll._scrollbar.set(start, start + view_frac)
+                info = sb.grid_info()
+            except Exception:
+                info = {}
+            try:
+                sb.grid_forget()
+                sb.destroy()
             except Exception:
                 pass
+            s = self._scaling_factor()
+            w = max(5, int(round(7 * s)))
+            self._sb_w = w
+            cv = tk.Canvas(master, width=w, bg=config.C_BG,
+                           highlightthickness=0, bd=0, cursor="arrow")
+            self._sb_canvas = cv
+            try:
+                grid_kw = dict(row=int(info.get("row", 1)),
+                               column=int(info.get("column", 1)),
+                               sticky="ns")
+                if info.get("padx") is not None:
+                    grid_kw["padx"] = info.get("padx")
+                if info.get("pady") is not None:
+                    grid_kw["pady"] = info.get("pady")
+                cv.grid(**grid_kw)
+            except Exception:
+                cv.pack(side="right", fill="y")
+            self._sb_first = 0.0
+            self._sb_last = 1.0
+            self._sb_drag = None
+            self._sb_scale = s
+
+            def _on_scroll(first, last):
+                try:
+                    self._sb_first = float(first)
+                    self._sb_last = float(last)
+                except Exception:
+                    return
+                self._sb_draw()
+
+            try:
+                scroll._parent_canvas.configure(yscrollcommand=_on_scroll)
+            except Exception:
+                pass
+            scroll._scrollbar = None   # 避免 customtkinter 再调用重绘/update_idletasks
+            cv.bind("<Configure>", lambda _e: self._sb_draw(), add="+")
+            cv.bind("<Button-1>", self._sb_press, add="+")
+            cv.bind("<B1-Motion>", self._sb_move, add="+")
+            cv.bind("<ButtonRelease-1>",
+                    lambda _e: setattr(self, "_sb_drag", None), add="+")
+        except Exception:
+            self._sb_canvas = None
+
+    def _sb_draw(self, start=None, view_frac=None):
+        try:
+            cv = getattr(self, "_sb_canvas", None)
+            if cv is None or not cv.winfo_exists():
+                return
+            if start is None:
+                start = self._sb_first
+                frac = self._sb_last - self._sb_first
+            else:
+                frac = view_frac or 0.1
+            cv.delete("all")
+            w, h = cv.winfo_width(), cv.winfo_height()
+            if w <= 2 or h <= 12:
+                return
+            if frac >= 0.999:
+                return
+            s = getattr(self, "_sb_scale", 1.0)
+            pad = 2.0 * s
+            y0 = start * h + pad
+            y1 = (start + frac) * h - pad
+            if y1 - y0 < 20 * s:
+                y1 = min(h - pad, y0 + 20 * s)
+            x0, x1 = pad, max(pad + 2, w - pad)
+            r = (x1 - x0) / 2.0
+            cv.create_polygon(rounded_poly(x0, y0, x1, y1, r), smooth=True,
+                              fill=config.C_RIM, outline="")
+        except Exception:
+            pass
+
+    def _sb_press(self, e):
+        try:
+            cv = self._sb_canvas
+            h = max(1, cv.winfo_height())
+            frac = max(0.0, min(1.0, e.y / float(h)))
+            first, last = self._sb_first, self._sb_last
+            if first <= frac <= last:
+                self._sb_drag = frac - (first + last) / 2.0
+            else:
+                self._sb_drag = 0.0
+                self._sb_move(e)
+        except Exception:
+            pass
+
+    def _sb_move(self, e):
+        try:
+            cv = self._sb_canvas
+            h = max(1, cv.winfo_height())
+            frac = max(0.0, min(1.0, e.y / float(h)))
+            frac -= (self._sb_drag or 0.0)
+            half = (self._sb_last - self._sb_first) / 2.0
+            target = max(0.0, min(1.0 - 2 * half, frac - half))
+            self.scroll._parent_canvas.yview_moveto(target)
+        except Exception:
+            pass
 
     def _on_list_configure(self, event):
         """容器尺寸变化时，根据宽度重新计算列数并重排卡片。
@@ -861,7 +1273,7 @@ class CleanerApp(ctk.CTk):
         factor = self._scaling_factor()
         if width < 300 * factor:
             return
-        new_cols = max(1, min(4, int(width // (330 * factor))))
+        new_cols = max(1, min(4, int(width // (300 * factor))))
         self._col_width = max(160, (width / new_cols) / factor)
         if new_cols != self._cols:
             self._cols = new_cols
@@ -878,17 +1290,72 @@ class CleanerApp(ctk.CTk):
         base = max(180, int(self._col_width) - 56)
         return max(180, base - (base % 24))
 
+    @staticmethod
+    def _ellipsize(text, wrap):
+        """按换行宽度粗略截断为单行（v4.4：卡片更矮，描述只留一行）。
+
+        中文字宽约 11px、西文约 6.5px（11pt），取 10.5px 的平均值估算；
+        这不是精确排版，只是保证卡片高度稳定、不出现第二行被裁切。
+        """
+        try:
+            limit = max(16, int(wrap / 10.5))
+            text = str(text or "")
+            if len(text) <= limit:
+                return text
+            return text[:max(1, limit - 1)].rstrip() + "…"
+        except Exception:
+            return text
+
+    @staticmethod
+    def _ellipsize_px(text, px, cjk=13.0, latin=7.5):
+        """按逻辑像素预算截断标题（FlClash 卡片标题单行省略）。
+
+        Tk Label 不会自动省略长标题，超出可用宽度会被直接裁掉半个字；
+        这里按中文/西文字宽估算，预留 1 个省略号宽度，超长时回退为 `…`。
+        """
+        try:
+            text = str(text or "")
+            budget = float(px)
+            if budget <= 0:
+                return text
+            width = 0.0
+            out = []
+            for ch in text:
+                if ch == " ":
+                    cw = 4.0
+                elif ord(ch) > 127:
+                    cw = cjk
+                else:
+                    cw = latin
+                if width + cw > budget - cjk:
+                    return "".join(out).rstrip() + "…"
+                out.append(ch)
+                width += cw
+            return text
+        except Exception:
+            return text
+
     def _update_desc_wraplength(self):
-        """按当前列宽更新所有卡片描述/文本的换行宽度（值变化才重配）。"""
+        """按当前列宽更新所有卡片描述/标题的换行宽度（值变化才重配）。"""
         wrap = self._desc_wraplength()
         if wrap == getattr(self, "_last_wrap", None):
             return
         self._last_wrap = wrap
+        name_px = max(60, int(self._col_width) - 140)
         for item in self.row_widgets:
             desc = item.get("desc_label")
             if desc is not None:
                 try:
-                    desc.configure(wraplength=wrap)
+                    desc.configure(
+                        wraplength=wrap,
+                        text=self._ellipsize(item.get("desc_full", ""), wrap))
+                except Exception:
+                    pass
+            name_lbl = item.get("name_label")
+            if name_lbl is not None:
+                try:
+                    name_lbl.configure(text=self._ellipsize_px(
+                        item.get("name_full", ""), name_px))
                 except Exception:
                     pass
 
@@ -934,106 +1401,103 @@ class CleanerApp(ctk.CTk):
         self._welcome_inner = None
 
     def _show_empty_hint(self):
-        """欢迎页：品牌区 + 三步流程卡 + 主操作按钮。
-
-        构建在 ``welcome_layer`` 叠层上（占满整个列表可视区），
-        内容用 ``place(relx=.5, rely=.5)`` 相对可视区精确居中。
-        """
-        # 收起滚动区，铺开欢迎叠层
+        """未扫描欢迎区：FlClash 仪表盘式卡片预览网格（3 列，点击任意卡开始扫描）。"""
         try:
             self.scroll.pack_forget()
         except Exception:
             pass
         self.welcome_layer.pack(fill="both", expand=True)
-
         for w in self.welcome_layer.winfo_children():
             w.destroy()
 
-        inner = ctk.CTkFrame(self.welcome_layer, fg_color="transparent")
-        inner.place(relx=0.5, rely=0.5, anchor="center", y=-16)
-        self._welcome_inner = inner
+        scroll = ctk.CTkScrollableFrame(
+            self.welcome_layer, fg_color="transparent", corner_radius=0,
+            scrollbar_button_color=config.C_BG,
+            scrollbar_button_hover_color=config.C_RIM)
+        scroll.pack(fill="both", expand=True)
+        grid = ctk.CTkFrame(scroll, fg_color="transparent")
+        grid.pack(fill="both", expand=True)
+        for c in range(3):
+            grid.grid_columnconfigure(c, weight=1, uniform="prev")
+        self._welcome_inner = grid
 
-        # 品牌区：图标胶囊 + 光晕环（v4.3.0：底色加深，图标更醒目）
-        brand = ctk.CTkFrame(inner, fg_color="transparent")
-        brand.pack(pady=(0, T.SP.LG))
-        ring = ctk.CTkLabel(
-            brand, text="", width=84, height=84, corner_radius=42,
-            fg_color=_mix_color(config.C_BG, config.C_PRIMARY, 0.18))
-        ring.pack()
-        icon_holder = ctk.CTkLabel(
-            ring, text="", width=64, height=64, corner_radius=T.R.XL,
-            fg_color=_mix_color(config.C_GLASS, config.C_PRIMARY, 0.32))
-        icon_holder.place(relx=0.5, rely=0.5, anchor="center")
-        img = ui_icon("empty", 34)
-        if img is not None:
-            icon_holder.configure(image=img)
+        for idx, rule in enumerate(self.rules):
+            rtype = rule.get("type")
+            cat = rule.get("cat")
+            if rtype == "deep":
+                icon_name, catname = "nav_deep", "深度扫描"
+            elif rtype == "update":
+                icon_name, catname = "nav_update", "更新安装包"
+            else:
+                icon_name, catname, _ = CAT_META.get(
+                    cat, ("nav_app", "清理项", ""))
+            accent, _cat = rule_visual(rule)
 
-        ctk.CTkLabel(inner, text="欢迎使用 C盘垃圾清理工具",
-                     font=fnt(T.FS.DISPLAY, "bold"),
-                     text_color=config.C_TEXT).pack()
-        ctk.CTkLabel(
-            inner,
-            text="仅清理系统目录与 AppData / ProgramData 中的缓存 / 临时 / 日志\n"
-                 "不会删除你的个人文档 / 桌面 / 下载 / 图片 / 视频",
-            font=fnt(T.FS.BODY), text_color=config.C_TEXT_3,
-            justify="center").pack(pady=(T.SP.MD, T.SP.XL))
+            card = make_card(grid, fg=config.C_CARD, radius=T.R.XXL,
+                             height=CARD_H, border=config.C_CARD)
+            card.grid(row=idx // 3, column=idx % 3, sticky="ew",
+                      padx=CARD_GAP_X, pady=CARD_GAP_Y)
+            card.grid_propagate(False)
+            bind_border_hover(card)
 
-        # 三步流程卡
-        steps = ctk.CTkFrame(inner, fg_color="transparent")
-        steps.pack(pady=(0, T.SP.XL))
-        for idx, (icon, step_no, step_text, color) in enumerate((
-            ("scan", "第一步", "点击「开始扫描」\n分析全部可清理项", config.C_PRIMARY),
-            ("sel_all_off", "第二步", "勾选要清理的项目\n可按分类筛选搜索", config.C_WARN),
-            ("clean", "第三步", "点击「清理选中」\n释放磁盘空间", config.C_SUCCESS),
-        )):
-            step = ctk.CTkFrame(steps, fg_color=config.C_GLASS,
-                                corner_radius=T.R.LG, width=196, height=196)
-            step.pack(side="left", padx=T.SP.SM)
-            step.pack_propagate(False)
-            draw_card_shell(step, fg=config.C_GLASS, radius=T.R.LG,
-                            border=config.C_GLASS_BORDER)
-            bind_hover(step, config.C_GLASS, config.C_GLASS_HOV)
+            inner = tk.Frame(card, bg=config.C_CARD, bd=0, highlightthickness=0)
+            inner.pack(fill="both", expand=True, padx=16, pady=12)
+            top = tk.Frame(inner, bg=config.C_CARD, bd=0, highlightthickness=0)
+            top.pack(fill="x")
+            tile = make_icon_plate(top, icon_name, accent, size=32,
+                                   icon_size=18, bg=config.C_CARD)
+            tile.pack(side="left", padx=(0, 10))
+            name = tk.Label(
+                top, text=rule.get("name", ""), font=fnt(T.FS.BODY_S, "bold"),
+                bg=config.C_CARD, fg=config.C_TEXT, anchor="w",
+                padx=0, pady=0, bd=0, highlightthickness=0)
+            name.pack(side="left", fill="x", expand=True)
+            chip = ctk.CTkLabel(
+                top, text="待扫描", font=fnt(T.FS.MICRO, "bold"),
+                height=22, corner_radius=11, padx=8,
+                fg_color=config.C_INPUT, text_color=config.C_TEXT_3)
+            chip.pack(side="right")
+            desc = tk.Label(
+                inner, text=self._ellipsize(rule.get("desc", ""), 260),
+                font=fnt(T.FS.CAPTION), bg=config.C_CARD, fg=config.C_TEXT_3,
+                anchor="w", padx=0, pady=0, bd=0, highlightthickness=0)
+            desc.pack(fill="x", pady=(8, 0))
+            foot = tk.Frame(inner, bg=config.C_CARD, bd=0, highlightthickness=0)
+            foot.pack(fill="x", side="bottom")
+            cat_lbl = tk.Label(
+                foot, text=catname, font=fnt(T.FS.MICRO),
+                bg=config.C_CARD, fg=config.C_TEXT_4, anchor="w",
+                padx=0, pady=0, bd=0, highlightthickness=0)
+            cat_lbl.pack(side="left")
+            go_lbl = tk.Label(
+                foot, text="点击扫描  ›", font=fnt(T.FS.MICRO, "bold"),
+                bg=config.C_CARD, fg=config.C_PRIMARY, anchor="e",
+                padx=0, pady=0, bd=0, highlightthickness=0)
+            go_lbl.pack(side="right")
 
-            # 序号徽标（右上角）
-            ctk.CTkLabel(step, text=f"0{idx + 1}",
-                         font=fnt(T.FS.MICRO, "bold"),
-                         text_color=_mix_color(config.C_GLASS, color, 0.75),
-                         width=24, height=18, corner_radius=T.R.XS,
-                         fg_color=_mix_color(config.C_GLASS, color, 0.16)
-                         ).place(relx=0.90, rely=0.10, anchor="ne")
+            def _go(_e=None):
+                self.start_scan()
 
-            ic = ctk.CTkLabel(step, text="", width=48, height=48,
-                              corner_radius=T.R.MD,
-                              fg_color=_mix_color(config.C_GLASS, color, 0.34))
-            ic.pack(pady=(T.SP.XL, T.SP.MD))
-            s_img = ui_icon(icon, 22)
-            if s_img is not None:
-                ic.configure(image=s_img)
-            ctk.CTkLabel(step, text=step_no, font=fnt(T.FS.H3, "bold"),
-                         text_color=color).pack()
-            ctk.CTkLabel(step, text=step_text, font=fnt(T.FS.CAPTION),
-                         text_color=config.C_TEXT_3, justify="center",
-                         wraplength=164).pack(pady=(T.SP.SM, 0))
-
-        glass_btn(inner, "开始扫描", self.start_scan, accent=config.C_PRIMARY,
-                  kind="lg", icon="scan", icon_size=19, solid=True).pack()
+            for w in (card, inner, top, tile, name, chip, desc, foot,
+                      cat_lbl, go_lbl):
+                w.bind("<Button-1>", _go)
+                _set_hand_cursor(w)
 
     # ---------- 状态栏 ----------
-    def _build_status_bar(self):
-        """底部状态栏：自绘进度条 + 状态指示灯 + 状态文本 + 已选统计 + 百分比。"""
-        sb = make_card(self.content, fg=config.C_GLASS_2, height=T.H.STATUS)
-        sb.pack(fill="x", padx=T.SP.LG, pady=(0, T.SP.LG))
+    def _build_status_bar(self, parent):
+        """底部状态栏：状态点 + 文案 + 已选统计 + 百分比，底部 2px 进度线。"""
+        sb = ctk.CTkFrame(parent, fg_color="transparent", height=T.H.STATUS)
+        sb.pack(side="bottom", fill="x")
         sb.pack_propagate(False)
 
-        inner = ctk.CTkFrame(sb, fg_color="transparent")
-        inner.pack(fill="both", expand=True, padx=T.SP.XL, pady=T.SP.MD)
-
-        self.progress = ProgressBar(inner, height=7, color=config.C_PRIMARY)
-        self.progress.pack(fill="x")
+        ctk.CTkFrame(sb, fg_color=config.C_HAIRLINE, height=1).pack(fill="x")
+        self.progress = ProgressBar(sb, height=2, color=config.C_PRIMARY,
+                                    bg=config.C_BG)
+        self.progress.pack(side="bottom", fill="x")
         self._set_progress(0)
 
-        status_row = ctk.CTkFrame(inner, fg_color="transparent")
-        status_row.pack(fill="x", pady=(T.SP.SM, 0))
+        status_row = ctk.CTkFrame(sb, fg_color="transparent")
+        status_row.pack(fill="both", expand=True, padx=T.SP.XS)
 
         self.status_dot = ctk.CTkLabel(
             status_row, text="●", font=fnt(T.FS.MICRO),
@@ -1048,8 +1512,8 @@ class CleanerApp(ctk.CTk):
             text_color=config.C_TEXT_4, anchor="e")
         self.sel_label.pack(side="right", padx=(T.SP.SM, 0))
         self.progress_pct = ctk.CTkLabel(
-            status_row, text="0%", font=fnt(T.FS.BODY_S, "bold"),
-            text_color=config.C_TEXT_4, anchor="e", width=42)
+            status_row, text="0%", font=num_fnt(T.FS.BODY_S, "bold"),
+            text_color=config.C_TEXT_3, anchor="e", width=42)
         self.progress_pct.pack(side="right")
 
     def _set_progress(self, value):
@@ -1121,11 +1585,11 @@ class CleanerApp(ctk.CTk):
 
     # ---------- Toast 轻量通知 ----------
     def _toast(self, text, color=None, icon="check", duration=2800):
-        """右上角浮出通知气泡（扫描/清理结果等非阻塞反馈）。
+        """右上角浮出通知气泡（v4.6.5 轻量 Canvas 版）。
 
-        双层布局：标题（粗体白）+ 副标题/指标（语义色高亮数字）；
-        图标胶囊放大到 38px，描边柔化到 0.35，整体更通透。
-        文本解析：含换行按行拆分；含" · "拆为标题+指标；否则整句作标题。
+        原实现用 CTkFrame/CTkLabel 搭 toast，每次扫描完成都要新建 4+ 个
+        CTk 控件并 update_idletasks 刷整页布局（实测 ~150ms 卡顿）。
+        改为单张 tk.Canvas 自绘圆角卡 + 图标 + 两行文字，创建 <3ms。
         """
         try:
             color = config.C_SUCCESS if color is None else color
@@ -1139,44 +1603,63 @@ class CleanerApp(ctk.CTk):
             self._toast_win = tip
             tip.wm_overrideredirect(True)
             tip.attributes("-topmost", True)
-            style_popup(tip)  # 去白边：魔术底色+透明色键，圆角外全透
-            frame = ctk.CTkFrame(tip, fg_color=config.C_GLASS_2,
-                                 corner_radius=T.R.MD, border_width=0)
-            frame.pack()
-            draw_card_shell(frame, fg=config.C_GLASS_2, radius=T.R.MD,
-                            border=_mix_color(config.C_GLASS_2, color, 0.35),
-                            hl_strength=0.10, shadow=False)
-            row = ctk.CTkFrame(frame, fg_color="transparent")
-            row.pack(padx=18, pady=13)
-            ic = ctk.CTkLabel(
-                row, text="", width=38, height=38, corner_radius=T.R.MD,
-                fg_color=_mix_color(config.C_GLASS_2, color, 0.28))
-            ic.pack(side="left", padx=(0, T.SP.MD))
-            img = ui_icon(icon, 20)
-            if img is not None:
-                ic.configure(image=img)
-            else:
-                ic.configure(text="✓", font=fnt(T.FS.H2, "bold"),
-                             text_color=color)
+            style_popup(tip)
+
             # ---- 文本拆分 ----
             title, sub, sub_color = text, None, config.C_TEXT_3
             if "\n" in text:
                 title, sub = text.split("\n", 1)
             elif " · " in text:
                 title, sub = text.split(" · ", 1)
-                sub_color = color  # 指标行（如"可释放 10.70 GB"）用语义色高亮
-            col = ctk.CTkFrame(row, fg_color="transparent")
-            col.pack(side="left")
-            ctk.CTkLabel(col, text=title.strip(), font=fnt(T.FS.BODY, "bold"),
-                         text_color=config.C_TEXT, anchor="w").pack(anchor="w")
-            if sub and sub.strip():
-                ctk.CTkLabel(col, text=sub.strip(),
-                             font=fnt(T.FS.CAPTION, "bold"
-                                      if sub_color == color else "normal"),
-                             text_color=sub_color, anchor="w").pack(anchor="w")
-            tip.update_idletasks()
-            w = tip.winfo_reqwidth()
-            x = self.winfo_rootx() + self.winfo_width() - w - T.SP.XXL
+                sub_color = color
+            title = title.strip()
+            sub = sub.strip() if sub else ""
+            tf = fnt(T.FS.BODY, "bold")
+            sf = fnt(T.FS.CAPTION, "bold" if sub and sub_color == color else "normal")
+            s = self._scaling_factor()
+            try:
+                tw = tf.measure(title) * s
+                sw = sf.measure(sub) * s if sub else 0
+            except Exception:
+                tw = len(title) * 14 * s
+                sw = len(sub) * 12 * s
+            pad = 16 * s
+            box = 38 * s
+            gap = 12 * s
+            W = int(max(120, pad * 2 + box + gap + max(tw, sw)) + 8)
+            H = int(round((64 if sub else 52) * s))
+            cv = tk.Canvas(tip, width=W, height=H, bg="#000001",
+                           highlightthickness=0, bd=0)
+            cv.pack()
+            rad = int(round(T.R.LG * s))
+            cv.create_polygon(rounded_poly(1, 1, W - 1, H - 1, rad),
+                              smooth=True, fill=config.C_CARD,
+                              outline=_mix_color(config.C_CARD, color, 0.35),
+                              width=1)
+            ix = pad
+            iy = (H - box) / 2.0
+            cv.create_polygon(rounded_poly(ix, iy, ix + box, iy + box,
+                                           int(round(T.R.MD * s))),
+                              smooth=True,
+                              fill=_mix_color(config.C_CARD, color, 0.18),
+                              outline="")
+            img = ui_icon(icon, 20)
+            if img is not None:
+                tip._toast_img = img
+                cv.create_image(ix + box / 2.0, H / 2.0, image=img)
+            else:
+                cv.create_text(ix + box / 2.0, H / 2.0, text="✓",
+                               fill=color, font=fnt(T.FS.H2, "bold"))
+            tx = ix + box + gap
+            if sub:
+                cv.create_text(tx, H / 2.0 - 2 * s, text=title, anchor="sw",
+                               font=tf, fill=config.C_TEXT)
+                cv.create_text(tx, H / 2.0 + 3 * s, text=sub, anchor="nw",
+                               font=sf, fill=sub_color)
+            else:
+                cv.create_text(tx, H / 2.0, text=title, anchor="w",
+                               font=tf, fill=config.C_TEXT)
+            x = self.winfo_rootx() + self.winfo_width() - W - T.SP.XXL
             y = self.winfo_rooty() + T.SP.XXL
             tip.wm_geometry(f"+{x}+{y}")
             tip.attributes("-alpha", 0.0)
@@ -1251,18 +1734,32 @@ class CleanerApp(ctk.CTk):
                     on += 1
                     sel_size += it["rule"].get("_size", 0)
             all_sel = on == len(items)
-            self.btn_all.configure(
-                text="全选",
-                image=ui_icon("sel_all_on" if all_sel else "sel_all_off", 17))
-            self.btn_none.configure(
-                text="全不选",
-                image=ui_icon("sel_none_off" if on == 0 else "sel_none_on", 17))
+            # 仅在图标状态真正变化时才 configure 按钮（每次点击都重设 image 会
+            # 触发 CTkButton 重绘，点选卡片时掉帧）
+            btn_state = (id(self.btn_all), all_sel, on == 0)
+            if getattr(self, "_sel_btn_state", None) != btn_state:
+                self._sel_btn_state = btn_state
+                self.btn_all.configure(
+                    text="全选",
+                    image=ui_icon("sel_all_on" if all_sel else "sel_all_off", 17))
+                self.btn_none.configure(
+                    text="全不选",
+                    image=ui_icon("sel_none_off" if on == 0 else "sel_none_on", 17))
             if on:
                 self.sel_label.configure(
                     text=f"已选 {on}/{len(items)} · {fmt_size(sel_size)}",
                     text_color=config.C_SUCCESS)
+                try:
+                    self.card_space.set_sub(
+                        f"已选 {on} 项 · {fmt_size(sel_size)}")
+                except Exception:
+                    pass
             else:
                 self.sel_label.configure(text="", text_color=config.C_TEXT_4)
+                try:
+                    self.card_space.set_sub("未勾选清理项")
+                except Exception:
+                    pass
         except Exception:
             pass
 
@@ -1277,13 +1774,28 @@ class CleanerApp(ctk.CTk):
         set_anim_busy(True)  # v4.2：忙时 hover/按钮动画降级，主线程让给建卡+滚动
         self.has_scanned = False
         self._sync_sidebar_counts()      # 上一轮结果显示为「—」，避免扫描中展示旧数据
-        self.summary_label.configure(text="扫描中…", text_color=config.C_WARN)
-        self.metric_label.configure(text="—", text_color=config.C_TEXT_3)
+        # v4.4：指标在扫描过程中实时累加（不再显示生硬的「扫描中…」大字）
+        self._scan_live_count = 0
+        self._scan_live_size = 0
+        self.card_count.set_value("0", config.C_TEXT_4)
+        self.card_space.set_value("0 B", config.C_TEXT_4)
+        self.card_count.set_sub("正在扫描…")
+        self.card_space.set_sub("正在扫描…")
+        self._sync_hero()
         for w in self.list_container.winfo_children():
             w.destroy()
         self._hide_empty_hint()
         self.list_container.rowconfigure(0, weight=0)
         self.row_widgets.clear()
+        self._card_cache = {}
+        self._empty_widget = None
+        # 欢迎页期间滚动区是隐藏的，列数可能停留在启动值；用列表区实际宽度
+        # 重算列数（不强制 update_idletasks —— 那会同步刷新整页布局 ~120ms，
+        # 点击扫描瞬间卡一下）。
+        try:
+            self._sync_cols(self._list_visible_width())
+        except Exception:
+            pass
         self._sel_state.clear()
         self._pending_cards = []
         self._scan_done = 0
@@ -1301,7 +1813,9 @@ class CleanerApp(ctk.CTk):
         # 骨架屏：点击瞬间即有 6 张占位呼吸，界面不再“冻住”
         self._show_scan_skeleton()
         # 捕获当前可见规则集合，扫描过程中按过滤添加卡片
-        self._visible_keys = {r.get("key") for r in self._visible_rules}
+        # （include_empty=True：上一轮 0 结果的项本轮仍要建卡）
+        self._visible_keys = {r.get("key") for r in
+                              self._filtered_rules(include_empty=True)}
         self._scan_queue = queue.Queue()
         self._scan_gen += 1
         threading.Thread(target=self._scan_worker, daemon=True).start()
@@ -1371,6 +1885,25 @@ class CleanerApp(ctk.CTk):
                 return
             self._scan_done += 1
             total = max(1, self._scan_total)
+            # 实时累计指标（v4.4）：数字随扫描推进跳动，比静态文案更有反馈
+            try:
+                self._scan_live_count += int(rule.get("_count", 0) or 0)
+                self._scan_live_size += int(rule.get("_size", 0) or 0)
+                self.card_count.set_value(f"{self._scan_live_count:,}",
+                                          config.C_WARN)
+                self.card_space.set_value(fmt_size(self._scan_live_size),
+                                          config.C_WARN)
+                self.card_count.set_sub(
+                    f"已扫描 {self._scan_done}/{self._scan_total} 项")
+                try:
+                    self.hero.update_content(
+                        title=f"正在扫描 · {self._scan_live_count:,} 个文件",
+                        subtitle=f"已发现 {fmt_size(self._scan_live_size)} · "
+                                 f"进度 {self._scan_done}/{self._scan_total}")
+                except Exception:
+                    pass
+            except Exception:
+                pass
             # 确定性进度：留 5% 给收尾建卡，避免 100% 后还在建卡的割裂感
             self._set_progress_determinate(
                 min(0.95, self._scan_done / total * 0.95))
@@ -1402,11 +1935,11 @@ class CleanerApp(ctk.CTk):
                 pass
 
     def _flush_pending_cards(self):
-        """每帧最多建 6 张卡（约 <30ms 主线程占用），剩下的下一帧继续。
+        """按帧时间预算建卡：每帧最多 ~12ms（至少 1 张），避免扫描动画卡顿。
 
-        原实现每完成一条规则就 after 建一张卡 → 40+ 次 layout 抖动，
-        主线程被建卡淹没，滚动/进度动画全掉帧。现合并为批量帧，
-        每帧预算内完成，动画与滚动始终有时间片。
+        v4.6.4：新卡片含 20+ 子控件，单卡约 13ms；原来每批 4 张 + 同步
+        update_idletasks 会占用 ~55ms，直接让进度条/骨架屏动画掉帧。
+        现在逐张建卡直到超过预算再让出主线程（16ms 后继续）。
         """
         self._flush_job = None
         try:
@@ -1415,18 +1948,21 @@ class CleanerApp(ctk.CTk):
                 return
             if not self._pending_cards:
                 return
-            # 首批真实卡片到来即撤掉骨架屏（无缝衔接，无空白闪烁）
             self._hide_scan_skeleton()
-            batch = self._pending_cards[:6]
-            del self._pending_cards[:6]
-            for rule in batch:
+            t0 = time.perf_counter()
+            built = 0
+            while self._pending_cards and built < 1:
+                rule = self._pending_cards.pop(0)
                 try:
                     self._add_row(rule)
                 except Exception:
                     pass
+                built += 1
+                if time.perf_counter() - t0 >= 0.012:
+                    break
             if self._pending_cards:
                 try:
-                    self._flush_job = self.after(50, self._flush_pending_cards)
+                    self._flush_job = self.after(16, self._flush_pending_cards)
                 except Exception:
                     pass
         except Exception:
@@ -1441,7 +1977,7 @@ class CleanerApp(ctk.CTk):
                 self._flush_pending_cards()
                 # 若还有剩余，下一轮继续等（复用同一 flush 节奏）
                 if self._pending_cards:
-                    self.after(80, lambda: self._finish_scan_drain(
+                    self.after(24, lambda: self._finish_scan_drain(
                         all_count, all_size, cancelled))
                     return
             self._finish_scan(all_count, all_size, cancelled)
@@ -1458,7 +1994,7 @@ class CleanerApp(ctk.CTk):
         try:
             host = ctk.CTkFrame(self.list_container, fg_color="transparent")
             host.grid(row=0, column=0, columnspan=10, sticky="ew")
-            _cards, bars = make_skeleton_cards(host, count=6)
+            _cards, bars = make_skeleton_cards(host, count=6, cols=self._cols)
             self._skeleton_host = host
             self._skeleton_stop = start_skeleton_shimmer(self, bars)
         except Exception:
@@ -1496,17 +2032,11 @@ class CleanerApp(ctk.CTk):
         self._set_progress(value)
 
     def _add_row(self, rule, selected=None):
-        """构建单张清理项卡片。
+        """构建单张清理项卡片（v4.6.4 · 轻量单 Canvas 卡片）。
 
-        v4.0 卡片结构（高 148，SURFACE 面板，圆角 14）：
-            ┌─[✓] [icon] 名称 ······················ 大小 ─┐
-            │        描述文字（最多两行）                    │
-            │ [分类徽章] [n 个文件][⚠] ······ [查看] [📂]    │
-            └──────────────────────────────────────────────┘
-        选中态：1px 强调描边（canvas 内绘制，不越界）+ 复选框，不再画左侧竖条。
-        悬停：整卡统一变色（configure 级联，子控件背景跟随，无补丁色）。
-        默认选中：由 rule["default_on"] 决定（安全项默认勾选，需确认项默认不勾选）；
-        风险项（rule["warn"]）在底行显示 ⚠ 标识，悬停查看后果。
+        RuleCard 把图标牌/名称/大号体积/文件数/描述/徽章/按钮全部画进一张
+        Pillow 抗锯齿底图；选中/悬停只改 canvas 的 card_border 描边，因此
+        22 张卡的列表滚动、点击、分类切换都不再触发 CTk 重绘级联。
         """
         idx = len(self.row_widgets)
         cols = self._cols
@@ -1518,55 +2048,43 @@ class CleanerApp(ctk.CTk):
         var = ctk.StringVar(value="on" if selected else "off")
 
         accent_color, category = rule_visual(rule)
+        icon_name = RULE_ICON.get(key) if key else None
+        if not icon_name:
+            icon_name = CAT_META.get(rule.get("cat"), ("nav_app", "", ""))[0]
 
-        card = make_card(self.list_container, fg=config.C_GLASS,
-                         radius=T.R.LG, height=CARD_H)
+        rtype = rule.get("type")
+        detail_text = ("归属" if rtype == "deep"
+                       else ("安装包" if rtype == "update" else None))
+        if rtype == "deep":
+            on_detail = lambda r=rule: self._show_deep_folder_details(r)
+        elif rtype == "update":
+            on_detail = lambda r=rule: self._show_update_packages(r)
+        else:
+            on_detail = None
+        open_path = self._get_rule_open_path(rule)
+
+        try:
+            init_w = max(120, int(round(self._col_width * self._scaling_factor()
+                                        - 2 * CARD_GAP_X)))
+        except Exception:
+            init_w = None
+        card = RuleCard(
+            self.list_container, rule=rule, accent=accent_color,
+            category=category, icon_name=icon_name, var=var,
+            detail_text=detail_text, init_width=init_w,
+            on_open=lambda p=open_path: open_in_explorer(p),
+            on_detail=on_detail,
+            on_toggle=lambda c, v=var, ac=accent_color:
+                self._refresh_card_state(c, c.checkbox, v, ac, rule))
         card.grid(row=idx // cols, column=idx % cols, sticky="ew",
                   padx=CARD_GAP_X, pady=CARD_GAP_Y)
-        # 卡片子控件是 pack 布局，必须用 pack_propagate 固定尺寸：
-        # grid_propagate 对 pack 子控件无效，卡片高度会随描述换行数
-        # 漂移，同一行卡片高矮不一（宽度变化后排布乱的原因之一）。
-        card.pack_propagate(False)
-        bind_hover(card, config.C_GLASS, config.C_GLASS_HOV)
+        bind_border_hover(card)
 
-        PAD = T.SP.MD   # 卡片统一内边距
-
-        # ---- 顶行：复选框 + 图标胶囊 + 名称 ... 大小 ----
-        top_row = ctk.CTkFrame(card, fg_color="transparent")
-        top_row.pack(fill="x", padx=PAD, pady=(PAD, 0))
-
-        cb = ctk.CTkCheckBox(
-            top_row, text="", variable=var, onvalue="on", offvalue="off",
-            width=22, checkbox_width=19, checkbox_height=19,
-            fg_color=accent_color, hover_color=accent_color,
-            corner_radius=T.R.XS, border_width=2,
-            border_color=config.C_LINE_3, checkmark_color="#ffffff",
-            command=lambda: self._refresh_card_state(card, cb, var, accent_color))
-        cb.pack(side="left", padx=(0, T.SP.SM))
-
-        # 图标胶囊：直接复用标签承载圆角底色（不再套一层 Frame）
-        # v4.3.0：底色加深（0.22→0.30），图标存在感更强
-        icon_badge = ctk.CTkLabel(
-            top_row, text="", width=34, height=34,
-            corner_radius=T.R.SM,
-            fg_color=_mix_color(config.C_GLASS, accent_color, 0.30))
-        icon_badge.pack(side="left", padx=(0, T.SP.SM))
-        icon_photo = rule_icon_photo(key, 30) if key else None
-        if icon_photo is not None:
-            try:
-                icon_badge.configure(image=icon_photo)
-            except Exception:
-                pass
-        else:
-            try:
-                icon_badge.configure(text="◆", font=fnt(T.FS.H3, "bold"),
-                                     text_color=accent_color)
-            except Exception:
-                pass
-
-        # 真实应用图标异步加载（v4.2：共享 2 线程池，原来每张卡一个线程）
-        if key:
-            def _load_icon_async(k=key, badge=icon_badge):
+        # 真实应用图标异步加载（提取完成后合成到圆角淡彩底上）
+        use_brand_icon = (rule.get("cat") != "system"
+                          and rtype not in ("deep", "update"))
+        if key and use_brand_icon:
+            def _load_icon_async(k=key, c=card):
                 try:
                     png = get_app_icon(k)
                     if not png:
@@ -1574,16 +2092,9 @@ class CleanerApp(ctk.CTk):
 
                     def _apply_icon(png=png):
                         try:
-                            if not badge.winfo_exists():
+                            if not c.winfo_exists():
                                 return
-                            photo = tk.PhotoImage(data=png)
-                            if photo.width() > 30:
-                                s = max(1, photo.width() // 28)
-                                photo = photo.subsample(s, s)
-                            badge._app_photo = photo   # 防 GC
-                            badge.configure(image=photo, text="",
-                                            fg_color=_mix_color(
-                                                config.C_GLASS, accent_color, 0.10))
+                            c.set_app_icon(png)
                         except Exception:
                             pass
                     try:
@@ -1597,132 +2108,50 @@ class CleanerApp(ctk.CTk):
             except Exception:
                 pass
 
-        name = ctk.CTkLabel(top_row, text=rule["name"],
-                            font=fnt(T.FS.H3, "bold"),
-                            text_color=config.C_TEXT, anchor="w")
-        name.pack(side="left", fill="x", expand=True)
-
-        sz = ctk.CTkLabel(top_row, text=fmt_size(rule["_size"]),
-                          font=fnt(T.FS.H2, "bold"),
-                          text_color=accent_color, anchor="e")
-        sz.pack(side="right", padx=(T.SP.SM, 0))
-
-        # ---- 描述 ----
-        desc = ctk.CTkLabel(
-            card, text=rule["desc"], font=fnt(T.FS.CAPTION),
-            text_color=config.C_TEXT_3, anchor="w", justify="left",
-            wraplength=self._desc_wraplength())
-        desc.pack(fill="x", padx=PAD, pady=(T.SP.SM, 0), anchor="w")
-        # ---- 底行：右对齐按钮先 pack（pack 顺序决定贴边位置）----
-        BOTTOM_PAD = (T.SP.MD, PAD)
-        if rule.get("type") == "deep":
-            detail_btn = glass_btn(
-                card, "查看归属",
-                command=lambda r=rule: self._show_deep_folder_details(r),
-                accent=config.C_PRIMARY, kind="sm", width=104,
-                parent_bg=config.C_GLASS, icon="folder", icon_size=16)
-            detail_btn.pack(side="right", padx=(0, T.SP.SM), pady=BOTTOM_PAD)
-            Tooltip(detail_btn, "查看每个文件夹归属的软件")
-        elif rule.get("type") == "update":
-            detail_btn = glass_btn(
-                card, "查看安装包",
-                command=lambda r=rule: self._show_update_packages(r),
-                accent=config.C_PRIMARY, kind="sm", width=112,
-                parent_bg=config.C_GLASS, icon="pkg", icon_size=16)
-            detail_btn.pack(side="right", padx=(0, T.SP.SM), pady=BOTTOM_PAD)
-            Tooltip(detail_btn, "按软件来源查看更新安装包")
-
-        open_path = self._get_rule_open_path(rule)
-        open_btn = glass_btn(
-            card, "", command=lambda p=open_path: open_in_explorer(p),
-            accent=config.C_TEXT_4, kind="sm", width=32,
-            parent_bg=config.C_GLASS, icon="folder", icon_size=16)
-        open_btn.pack(side="right", padx=(0, T.SP.SM), pady=BOTTOM_PAD)
-        Tooltip(open_btn, "在资源管理器中打开")
-
-        cat_badge = make_badge(card, category, accent_color, height=19,
-                               font_size=T.FS.MICRO, padx=8)
-        cat_badge.pack(side="left", padx=(PAD, T.SP.SM), pady=BOTTOM_PAD)
-
-        cnt = ctk.CTkLabel(
-            card, text=f"{rule['_count']:,} 个文件", font=fnt(T.FS.MICRO),
-            text_color=config.C_TEXT_4, anchor="w",
-            image=ui_icon("file", 13), compound="left")
-        cnt.pack(side="left", pady=BOTTOM_PAD)
-
-        # 风险项：徽章化标识 + 悬停说明后果（需用户确认的项默认不勾选）。
-        # v4.3.0：由纯色文字改为语义徽章，与分类徽章体系统一，更精致。
-        warn_text = rule.get("warn")
-        warn_lbl = None
-        if warn_text:
-            warn_lbl = make_badge(card, "⚠ 需确认", config.C_WARN, height=19,
-                                  font_size=T.FS.MICRO, padx=8)
-            warn_lbl.pack(side="left", padx=(T.SP.SM, 0), pady=BOTTOM_PAD)
-            Tooltip(warn_lbl, warn_text)
-
-        # ---- 卡片整体点击切换勾选 ----
-        def toggle_sel(_e=None):
-            if self.cleaning:
-                return
-            if var.get() == "on":
-                cb.deselect()
-            else:
-                cb.select()
-            self._refresh_card_state(card, cb, var, accent_color)
-
-        _click_widgets = [card, top_row, icon_badge, name, desc,
-                          cat_badge, cnt]
-        if warn_lbl is not None:
-            _click_widgets.append(warn_lbl)
-        for w in _click_widgets:
-            w.bind("<Button-1>", toggle_sel)
-            _set_hand_cursor(w)
-
-        self._refresh_card_state(card, cb, var, accent_color)
-
-        self.row_widgets.append({"variable": var, "checkbox": cb, "rule": rule,
-                                 "card": card, "desc_label": desc,
-                                 "accent": accent_color})
-        # v4.2 入场呼吸描边：按建卡顺序错开 0/28/56ms…，波浪式浮现。
-        # 仅 2 次 canvas itemconfig，不走 configure 级联，单卡 <0.3ms。
+        card.set_selected(var.get() == "on")
+        item = {"variable": var, "checkbox": card.checkbox, "rule": rule,
+                "card": card, "desc_label": None,
+                "desc_full": rule.get("desc", ""),
+                "name_label": None, "name_full": rule.get("name", ""),
+                "accent": accent_color}
+        self.row_widgets.append(item)
+        try:
+            if key is not None:
+                self._card_cache[key] = item
+        except Exception:
+            pass
         try:
             animate_card_entrance(
-                card, accent_color, selected=(var.get() == "on"),
+                card, config.C_PRIMARY, selected=(var.get() == "on"),
                 delay=(idx % 8) * 28)
         except Exception:
             pass
         self._refresh_sel_buttons()
 
     def _refresh_card_state(self, card, cb, var, accent_color, rule=None):
-        """根据勾选状态刷新卡片（仅描边）与选择记录。
-
-        v4.0：描边由 widgets.draw_card_shell 以内缩坐标绘制（tag=card_border），
-        这里只改 outline 颜色 —— 绝不使用 CTk 的 border_width（其字形外溢
-        就是「卡片彩色边缘」的根因）。选中态不再绘制左侧竖条（用户反馈小蓝条
-        显杂乱），仅靠「强调色描边 + 复选框」双重编码，视觉更干净。
-
-        rule 可显式传入（调用方本就在作用域内），省去每次勾选的线性查找。
-        """
+        """根据勾选状态刷新卡片（描边 + 复选框）与选择记录。"""
         try:
             on = var.get() == "on"
-            try:
-                canvas = card._canvas
-                # 清理历史版本残留的左侧竖条
-                canvas.delete("sel_bar")
-                # 选中：强调色描边（混 45%，醒目但不刺眼）；未选中：常驻细描边
-                ec = (_mix_color(config.C_GLASS_BORDER, accent_color, 0.45)
-                      if on else config.C_GLASS_BORDER)
-                # 记录当前描边色：窗口尺寸变化触发 shell 重绘时保持选中态
+            if hasattr(card, "set_selected"):
+                # RuleCard：内部改 card_border 与复选框小图（<0.2ms）
+                card.set_selected(on)
+            else:
                 try:
-                    card._current_border = ec
+                    canvas = card._canvas
+                    canvas.delete("sel_bar")
+                    ec = config.C_PRIMARY if on else config.C_CARD
+                    bw = 2 if on else 1
+                    try:
+                        card._current_border = ec
+                        card._current_border_width = bw
+                    except Exception:
+                        pass
+                    try:
+                        canvas.itemconfig("card_border", outline=ec, width=bw)
+                    except Exception:
+                        pass
                 except Exception:
                     pass
-                try:
-                    canvas.itemconfig("card_border", outline=ec)
-                except Exception:
-                    pass
-            except Exception:
-                pass
             if rule is None:
                 rule = next((it["rule"] for it in self.row_widgets
                              if it["card"] is card), None)
@@ -1741,39 +2170,138 @@ class CleanerApp(ctk.CTk):
         return ""
 
     # ---------- 可见规则过滤（分类 + 搜索） ----------
-    def _apply_visible_rules(self):
-        """按当前分类与搜索词重建列表卡片（保留勾选状态）。"""
+    def _filtered_rules(self, include_empty=False):
+        """按当前分类 + 搜索词过滤规则。
+
+        include_empty=True 时保留 0 结果的规则（扫描开始时用于确定
+        「哪些规则允许建卡」，避免上一轮把 0 项过滤掉后重扫漏卡）。
+        """
         cat = self._current_cat
         kw = self._search_text
-        rules = self.rules
-        if cat:
-            rules = [r for r in rules if r.get("cat") == cat]
-        if kw:
-            rules = [r for r in rules
-                     if kw in r["name"].lower()
-                     or kw in r.get("desc", "").lower()]
+        out = []
+        for r in self.rules:
+            if cat and r.get("cat") != cat:
+                continue
+            if kw and (kw not in r["name"].lower()
+                       and kw not in r.get("desc", "").lower()):
+                continue
+            if (not include_empty and self.has_scanned and not self.scanning
+                    and r.get("_count", 0) <= 0):
+                continue
+            out.append(r)
+        return out
+
+    def _drop_empty_cards(self):
+        """扫描完成后移除 0 结果的卡片（界面只保留真正有垃圾的项）。"""
+        keep = []
+        changed = False
+        for item in self.row_widgets:
+            rule = item["rule"]
+            if rule.get("_count", 0) <= 0:
+                changed = True
+                try:
+                    self._card_cache.pop(rule.get("key"), None)
+                except Exception:
+                    pass
+                try:
+                    item["card"].destroy()
+                except Exception:
+                    pass
+            else:
+                keep.append(item)
+        # 未显示但在缓存里的 0 结果卡片一并清理（避免切分类时又出现）
+        try:
+            for k, it in list(self._card_cache.items()):
+                if it.get("rule", {}).get("_count", 0) <= 0:
+                    try:
+                        it["card"].destroy()
+                    except Exception:
+                        pass
+                    self._card_cache.pop(k, None)
+        except Exception:
+            pass
+        if changed:
+            self.row_widgets = keep
+            self._visible_rules = [r for r in self._visible_rules
+                                   if r.get("_count", 0) > 0]
+            if not keep:
+                self._apply_visible_rules()
+                return
+            self._relayout_cards()
+            self._refresh_sel_buttons()
+
+    def _apply_visible_rules(self):
+        """按当前分类与搜索词切换列表卡片（复用已建卡片，保留勾选状态）。
+
+        v4.6.4：原实现每次切换分类/搜索都销毁全部卡片再重建（14 张卡约
+        500ms 卡顿）。现在卡片按 rule.key 缓存，过滤时只做 grid_remove /
+        重排，切分类与搜索从 ~500ms 降到 <20ms。
+        """
+        cat = self._current_cat
+        kw = self._search_text
+        rules = self._filtered_rules()
         self._visible_rules = rules
         self._visible_keys = {r.get("key") for r in rules}
-        for w in self.list_container.winfo_children():
-            w.destroy()
-        self.row_widgets.clear()
-        self.list_container.rowconfigure(0, weight=0)
+        self._sync_page_header()
         if not self.has_scanned:
+            self.row_widgets.clear()
             self._show_empty_hint()
             return
         self._hide_empty_hint()
+        self.list_container.rowconfigure(0, weight=0)
+        # 先隐藏所有已建卡片（之后按新顺序重新 grid）
+        try:
+            for it in self._card_cache.values():
+                try:
+                    it["card"].grid_remove()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        # 清掉旧空状态
+        empty = getattr(self, "_empty_widget", None)
+        if empty is not None:
+            try:
+                empty.destroy()
+            except Exception:
+                pass
+            self._empty_widget = None
+        self.row_widgets.clear()
+        # 用当前真实可视宽度刷新列宽，供新卡片按准确宽度预渲染底图
+        try:
+            if self.winfo_ismapped():
+                self._sync_cols(self._list_visible_width())
+        except Exception:
+            pass
         if not rules:
-            # 当前分类/搜索下无内容（但已扫描过）
-            empty = EmptyState(
+            clean = not cat and not kw
+            self._empty_widget = EmptyState(
                 self.list_container, icon="empty",
-                title="没有匹配的清理项",
-                desc="换个分类，或清除搜索关键词试试")
-            empty.grid(row=0, column=0, columnspan=10, pady=90)
+                title=("C 盘很干净" if clean else "没有匹配的清理项"),
+                desc=("本次扫描没有发现可清理的垃圾文件" if clean
+                      else "换个分类，或清除搜索关键词试试"))
+            self._empty_widget.grid(row=0, column=0, columnspan=10, pady=90)
             self._refresh_sel_buttons()
             return
+        cache = getattr(self, "_card_cache", None)
+        if cache is None:
+            cache = self._card_cache = {}
         for rule in rules:
-            if "_files" in rule:
+            if "_files" not in rule:
+                continue
+            key = rule.get("key")
+            item = cache.get(key)
+            if item is not None:
+                try:
+                    if not item["card"].winfo_exists():
+                        item = None
+                except Exception:
+                    item = None
+            if item is not None:
+                self.row_widgets.append(item)
+            else:
                 self._add_row(rule)
+        self._relayout_cards()
         self._refresh_sel_buttons()
 
     # ---------- 详情对话框 ----------
@@ -1917,34 +2445,41 @@ class CleanerApp(ctk.CTk):
         self._set_controls(True)
         # v4.2.1：先按规则原始顺序重排卡片（取消/完成两条路径都稳定），再同步计数
         self._sort_cards_by_rule_order()
+        # v4.4：扫描完成后隐藏 0 结果的卡片（界面只留有垃圾的项）
+        if not cancelled:
+            self._drop_empty_cards()
         self._sync_sidebar_counts()
         if cancelled:
             # v2.6：取消时保留部分结果，进度条回零，不覆盖已有卡片
             self._set_progress(0)
-            self.summary_label.configure(
-                text=f"{all_count:,}", text_color=config.C_WARN)
-            self.metric_label.configure(
-                text=fmt_size(all_size), text_color=config.C_WARN)
+            self.card_count.set_value(f"{all_count:,}", config.C_WARN)
+            self.card_space.set_value(fmt_size(all_size), config.C_WARN)
+            ncat = len({r.get("cat") for r in self.rules if r.get("cat")})
+            self.card_count.set_sub(f"{ncat} 类清理项 · 已取消")
+            self.card_space.set_sub("扫描已取消")
             self._set_status(
                 f"扫描已取消：已发现 {all_count:,} 个文件，约 {fmt_size(all_size)} 可释放。",
                 config.C_WARN)
-            self._toast(f"扫描已取消 · 已发现 {fmt_size(all_size)}", config.C_WARN,
-                        icon="cancel")
+            self._sync_hero()
             return
         self._set_progress(1)
-        self.summary_label.configure(
-            text=f"{all_count:,}", text_color=config.C_SUCCESS)
-        self.metric_label.configure(
-            text=fmt_size(all_size), text_color=config.C_SUCCESS)
+        self.card_count.set_value(f"{all_count:,}", config.C_TEXT)
+        self.card_space.set_value(fmt_size(all_size), config.C_SUCCESS)
+        ncat = len({r.get("cat") for r in self.rules if r.get("cat")})
+        self.card_count.set_sub(f"{ncat} 类清理项 · {len(self.row_widgets)} 张卡片")
+        on = sum(1 for it in self.row_widgets
+                 if it["variable"].get() == "on")
+        self.card_space.set_sub(f"已选 {on} 项 · 可释放 {fmt_size(all_size)}"
+                                if on else "未勾选清理项")
+        self._sync_hero()
         if all_count == 0:
             self._set_status("未发现可清理的垃圾文件，C 盘很干净", config.C_SUCCESS)
-            self._toast("未发现可清理的垃圾文件", config.C_SUCCESS, icon="check")
         else:
+            # 扫描完成由 Hero 卡（发现 X 可释放 / 扫描完成徽章）与底部状态栏呈现，
+            # 不再弹出独立的右上角提示（用户反馈太突兀）。
             self._set_status(
                 f"扫描完成：共 {all_count:,} 个文件，约 {fmt_size(all_size)} 可释放。勾选要清理的项，点击「清理选中」。",
                 config.C_SUCCESS)
-            self._toast(f"扫描完成 · 可释放 {fmt_size(all_size)}", config.C_SUCCESS,
-                        icon="check")
 
     # ---------- 清理 ----------
     def start_clean(self):
@@ -1995,6 +2530,7 @@ class CleanerApp(ctk.CTk):
         self._cancel_requested = False   # v2.6：重置取消标志
         self._cancel_event.clear()
         self._set_controls(False)
+        self._sync_hero()
         try:
             set_anim_busy(True)
         except Exception:
@@ -2102,17 +2638,19 @@ class CleanerApp(ctk.CTk):
             if skipped:
                 msg += f"  {skipped} 个文件未能删除。"
             self._set_status(msg, config.C_WARN)
-            self.summary_label.configure(text="已取消", text_color=config.C_WARN)
-            self.metric_label.configure(text=fmt_size(freed), text_color=config.C_WARN)
-            self._toast(msg, config.C_WARN, icon="cancel")
+            self.card_count.set_value("已取消", config.C_WARN)
+            self.card_space.set_value(fmt_size(freed), config.C_WARN)
+            self.card_space.set_sub("清理已取消 · 已释放部分空间")
+            self._sync_hero()
             return
         msg = f"清理完成！已释放 {fmt_size(freed)}（删除 {deleted} 个文件）。"
         if skipped:
             msg += f"  {skipped} 个文件因权限不足被跳过（建议以管理员身份运行）。"
         self._set_status(msg, config.C_SUCCESS)
-        self.summary_label.configure(text="已清理", text_color=config.C_SUCCESS)
-        self.metric_label.configure(text=fmt_size(freed), text_color=config.C_SUCCESS)
-        self._toast(f"清理完成 · 释放 {fmt_size(freed)}", config.C_SUCCESS, icon="clean")
+        self.card_count.set_value("已清理", config.C_SUCCESS)
+        self.card_space.set_value(fmt_size(freed), config.C_SUCCESS)
+        self.card_space.set_sub(f"已清理 {deleted} 个文件 · 释放 {fmt_size(freed)}")
+        self._sync_hero()
         self.start_scan()
 
     def _set_controls(self, enabled):

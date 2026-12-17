@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """性能基准：测量粒子动画实际帧率与帧耗时分布（目标 165Hz 稳定不掉帧）。
 
-用法（本机需有 tkinter，建议 D:\\miniconda3\\python.exe 运行）：
+用法（本机需有 tkinter 的 Python 3.10+ 环境运行）：
     python perf_test.py              # 裸 Canvas 模式（默认 1120x800 / 46 粒子）
     python perf_test.py --full       # 完整主窗口模式（CleanerApp 实测）
     python perf_test.py --fps 165    # 覆盖目标帧率

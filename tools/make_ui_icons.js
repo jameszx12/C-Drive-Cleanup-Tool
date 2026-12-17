@@ -1,12 +1,10 @@
-// UI 线框图标生成（Tabler SVG → 24/20px PNG，明暗双变体）
-// 用于：按钮 / 侧边栏 / 统计卡 / 空状态 —— 统一现代扁平线性图标，替换 emoji 与字符符号
-// 运行：
-//   NODE_PATH=C:/Users/zx/.workbuddy/binaries/node/workspace/node_modules \
-//     C:/Users/zx/.workbuddy/binaries/node/versions/22.22.2/node.exe tools/make_ui_icons.js
+// UI 线框图标生成（Tabler SVG → 20/24/48/64/256px PNG，5 色预着色变体）
+// 用于：按钮 / 侧边栏 / 统计卡 / 空状态 —— 统一现代扁平线性图标
+// 运行：npm install 后执行 node tools/make_ui_icons.js
 //
-// 产物：icons/ui/{d|l}_{name}_{size}.png
-//   d_ = 深色主题用（浅灰蓝 #a5b3cb）
-//   l_ = 浅色主题用（深蓝灰 #53617a）
+// 产物：icons/ui/{d|l|p|q|i}_{name}_{size}.png
+//   d_ 深色主题默认浅灰蓝、l_ 浅色主题深蓝灰、p_ 深色主色、q_ 浅色主色、i_ 白色
+//   运行时优先用 256px 母版（由 SVG 直接高密度光栅化）+ Pillow LANCZOS 缩放到当前 DPI 物理像素
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -31,9 +29,15 @@ const findSvg = (name) => {
   return null;
 };
 
-const SIZES = [20, 24];
-// 颜色取自 config.py 主题令牌的中间调和色（两种主题下都可辨识）
-const VARIANTS = { d: '#a5b3cb', l: '#53617a' };
+const SIZES = [20, 24, 48, 64, 256];
+// 颜色与当前 theme.py 色板一致：d/l 默认线框、p 深色主色、q 浅色主色、i 白色
+const VARIANTS = {
+  d: '#bbc5d6',
+  l: '#68748c',
+  p: '#5b9bff',
+  q: '#007aff',
+  i: '#ffffff',
+};
 
 // map：name -> tabler 图标名
 const MAP = {
@@ -92,7 +96,7 @@ const MAP = {
       for (const size of SIZES) {
         try {
           const colored = raw.replace(/currentColor/g, color);
-          const png = await sharp(Buffer.from(colored), { density: 300 })
+          const png = await sharp(Buffer.from(colored), { density: 1200 })
             .resize(size, size, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
             .png({ compressionLevel: 9 })
             .toBuffer();

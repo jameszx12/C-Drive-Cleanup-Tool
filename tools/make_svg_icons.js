@@ -1,9 +1,7 @@
 // 清理项线性图标生成（Tabler SVG → 64px PNG，按分类配色着色）
 // 覆盖全部规则 key：系统类用通用图标，第三方应用用品牌图标（brand-*）
 // 依赖：node_modules 中的 sharp + @tabler/icons（位于受管 node 工作区）
-// 运行：
-//   NODE_PATH=C:/Users/zx/.workbuddy/binaries/node/workspace/node_modules \
-//     C:/Users/zx/.workbuddy/binaries/node/versions/22.22.2/node.exe tools/make_svg_icons.js
+// 运行：npm install 后执行 node tools/make_svg_icons.js
 //
 // 产物：icons/<key>.png（64x64 透明 PNG）
 //        icons/svg/<name>.svg（源文件留档）

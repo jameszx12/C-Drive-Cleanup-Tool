@@ -7,7 +7,7 @@
   2. 同一行卡片高度一致（grid_propagate 误用 bug）
   3. 窗口拉伸后卡片自绘描边随新尺寸更新（shell 重绘 3 次上限 bug）
 
-用法：E:\\miniconda3\\python.exe tests/test_layout_resize.py
+用法：python tests/test_layout_resize.py
 """
 import os
 import sys

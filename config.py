@@ -22,17 +22,26 @@ MONO_FAMILY = "Consolas"              # 等宽字体，用于路径显示
 _TOKEN_ALIAS = {
     "C_BG":            "BG",
     "C_BG_ALT":        "BG_ALT",
-    "C_GLASS":         "SURFACE",
-    "C_GLASS_HOV":     "SURFACE_HOV",
-    "C_GLASS_2":       "SURFACE_2",
-    "C_GLASS_3":       "SURFACE_3",
-    "C_GLASS_BORDER":  "LINE_2",
-    "C_GLASS_BORDER_HL": "LINE_3",
-    "C_LINE":          "LINE",
-    "C_LINE_2":        "LINE_2",
-    "C_LINE_3":        "LINE_3",
-    "C_PANEL":         "SURFACE_3",
-    "C_PANEL_SOFT":    "SURFACE_2",
+    # v4.4：语义化新名（页面优先使用；旧名继续映射，保证历史引用不炸）
+    "C_SIDEBAR":       "SIDEBAR",
+    "C_CARD":          "CARD",
+    "C_CARD_HOV":      "CARD_HOV",
+    "C_INPUT":         "INPUT",
+    "C_HAIRLINE":      "HAIRLINE",
+    "C_HAIRLINE_2":    "HAIRLINE_2",
+    "C_RIM":           "RIM",
+    "C_RIM_GLOW":      "RIM_GLOW",
+    "C_GLASS":         "CARD",
+    "C_GLASS_HOV":     "CARD_HOV",
+    "C_GLASS_2":       "SIDEBAR",
+    "C_GLASS_3":       "INPUT",
+    "C_GLASS_BORDER":  "HAIRLINE",
+    "C_GLASS_BORDER_HL": "RIM",
+    "C_LINE":          "HAIRLINE",
+    "C_LINE_2":        "HAIRLINE_2",
+    "C_LINE_3":        "RIM",
+    "C_PANEL":         "INPUT",
+    "C_PANEL_SOFT":    "SIDEBAR",
     "C_PRIMARY":       "PRIMARY",
     "C_PRIMARY_HOV":   "PRIMARY_HOV",
     "C_PRIMARY_SOFT":  "PRIMARY_SOFT",
@@ -46,15 +55,21 @@ _TOKEN_ALIAS = {
     "C_DANGER_SOFT":   "DANGER_SOFT",
     "C_INFO":          "INFO",
     "C_TEXT":          "TEXT",
+    "C_TEXT_2":        "TEXT_2",
     "C_TEXT_DIM":      "TEXT_2",
     "C_TEXT_3":        "TEXT_3",
     "C_TEXT_FAINT":    "TEXT_4",
     "C_TEXT_4":        "TEXT_4",
     "C_HL":            "HL",
+    # v4.6：液态玻璃 / 图表令牌
+    "C_GLASS_HL":      "GLASS_HL",
+    "C_GLASS_RIM":     "GLASS_RIM",
+    "C_GLASS_SHEEN":   "GLASS_SHEEN",
+    "C_SERIES_2":      "SERIES_2",
     # v4.3.0：particles 渐变三段别名（该模块保留供性能测试，缺失会 AttributeError）
     "C_BG_TOP":        "BG",
     "C_BG_MID":        "BG_ALT",
-    "C_BG_BOT":        "SURFACE",
+    "C_BG_BOT":        "CARD",
 }
 
 
@@ -113,11 +128,11 @@ CONFIG_DIR = os.path.join(env("LOCALAPPDATA", ""), "C盘清理工具")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "settings.json")
 DEFAULT_CONFIG = {
     "recycle_mode": False,   # 删除到回收站（可恢复，空间不立即释放）
+    # v4.4：默认深色（玻璃质感在深色下最完整），仍可一键切换浅色 / 跟随系统
     "theme": "dark",
-    # v4.0：窗口毛玻璃默认关闭。它是「卡片彩色边缘」的放大器 ——
-    # 配合 -transparentcolor，任何 1px 圆角绘制外溢都会作为彩色描边暴露。
-    # 关闭后窗口为纯色不透明背景，边缘干净平滑。
-    "glass_mode": False,
+    # v4.4：窗口毛玻璃默认开启（10px 缝隙透出系统 Acrylic）。
+    # glass.py 会严格校验透明键是否真正生效，失败自动回退纯色，绝不出现彩边。
+    "glass_mode": True,
 }
 
 

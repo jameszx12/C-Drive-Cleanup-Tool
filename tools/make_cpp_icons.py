@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """生成 cpp/src/icons_data.cpp —— 从 icons/ 目录提取 PNG 转 C 字节数组。
-用法：D:/miniconda3/python.exe tools/make_cpp_icons.py
+用法：python tools/make_cpp_icons.py
 输出：cpp/src/icons_data.cpp（规则图标 + 分类导航图标 + 对话框图标，dark 变体）
 """
 import os

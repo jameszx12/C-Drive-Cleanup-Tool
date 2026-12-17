@@ -24,6 +24,13 @@ _ACCENT_ENABLE_ACRYLICBLURBEHIND = 4
 _WCA_ACCENT_POLICY = 19
 _DWMWA_SYSTEMBACKDROP_TYPE = 38
 _DWMSBT_TRANSIENTWINDOW = 3
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_WINDOW_CORNER_PREFERENCE = 33
+_DWMWA_BORDER_COLOR = 34
+_DWMWA_CAPTION_COLOR = 35
+_DWMWA_TEXT_COLOR = 36
+_DWMWCP_ROUND = 2
+_LWA_COLORKEY = 0x1
 
 
 class _ACCENT_POLICY(ctypes.Structure):
@@ -65,28 +72,17 @@ def apply_acrylic(tk_window, tint_rgb, alpha=0x9C):
     参数：
       tk_window  Tk/CTk 窗口对象
       tint_rgb  着色底色（如 "#161b2b"），会与模糊后的背景混合
-      alpha     着色不透明度 0-255（0x9C≈61%：背后内容透出较明显；
-                数值越小越透明）
+      alpha     着色不透明度 0-255（0x9C≈61%：背后内容更明显）
 
     返回 True 表示系统级毛玻璃已应用；False 表示当前系统不支持。
+
+    v4.4：优先走 SetWindowCompositionAttribute（可指定深色 tint），
+    让深色界面在浅色系统主题下也得到深色玻璃；DWM backdrop 只作兜底。
     """
     hwnd = _top_hwnd(tk_window)
     if not hwnd or sys.platform != "win32":
         return False
-    # 1) Win11 22H2+：DWM transient window backdrop（acrylic 风格）
-    try:
-        dwm = ctypes.windll.dwmapi
-        dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
-                                              ctypes.c_void_p, wintypes.DWORD]
-        backdrop = ctypes.c_int(_DWMSBT_TRANSIENTWINDOW)
-        if dwm.DwmSetWindowAttribute(hwnd, _DWMWA_SYSTEMBACKDROP_TYPE,
-                                     ctypes.byref(backdrop),
-                                     ctypes.sizeof(backdrop)) == 0:
-            _logger.info("毛玻璃: Win11 DWM backdrop 已应用 (hwnd=%s)", hwnd)
-            return True
-    except Exception:
-        pass
-    # 2) Win10 / 早期 Win11：SetWindowCompositionAttribute acrylic
+    # 1) SetWindowCompositionAttribute：可自定义 tint（深浅两套主题一致）
     try:
         h = tint_rgb.lstrip("#")
         r, g, b = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
@@ -102,23 +98,95 @@ def apply_acrylic(tk_window, tint_rgb, alpha=0x9C):
         user32.SetWindowCompositionAttribute.argtypes = [wintypes.HWND, ctypes.c_void_p]
         ok = bool(user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data)))
         if ok:
-            _logger.info("毛玻璃: Win10 acrylic 已应用 (hwnd=%s)", hwnd)
-        return ok
+            _logger.info("毛玻璃: WCA acrylic 已应用 (hwnd=%s)", hwnd)
+            return True
     except Exception:
-        return False
+        pass
+    # 2) Win11 22H2+：DWM transient window backdrop（acrylic 风格）
+    try:
+        dwm = ctypes.windll.dwmapi
+        dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
+                                              ctypes.c_void_p, wintypes.DWORD]
+        backdrop = ctypes.c_int(_DWMSBT_TRANSIENTWINDOW)
+        if dwm.DwmSetWindowAttribute(hwnd, _DWMWA_SYSTEMBACKDROP_TYPE,
+                                     ctypes.byref(backdrop),
+                                     ctypes.sizeof(backdrop)) == 0:
+            _logger.info("毛玻璃: Win11 DWM backdrop 已应用 (hwnd=%s)", hwnd)
+            return True
+    except Exception:
+        pass
+    return False
 
 
-def make_window_transparent(tk_window):
+def disable_acrylic(tk_window):
+    """关闭窗口的系统级毛玻璃（WCA Acrylic / DWM backdrop 复位）。
+
+    之前关掉毛玻璃只清除了 Tk -transparentcolor，但此前通过
+    SetWindowCompositionAttribute / DWM 施加的 Acrylic 合成仍在窗口上，
+    整页会被系统再叠一层模糊+白色着色（用户截图里「毛玻璃关掉后整页
+    发白、文字变淡」的根因）。这里把 AccentState 复位为 DISABLED，并把
+    DWM backdrop 设回 NONE。
+    """
+    if sys.platform != "win32":
+        return
+    hwnd = _top_hwnd(tk_window)
+    if not hwnd:
+        return
+    # 1) SetWindowCompositionAttribute: ACCENT_DISABLED = 0
+    try:
+        accent = _ACCENT_POLICY()
+        accent.AccentState = 0
+        accent.AccentFlags = 0
+        accent.GradientColor = 0
+        data = _WINDOWCOMPOSITIONATTRIBDATA()
+        data.Attribute = _WCA_ACCENT_POLICY
+        data.Data = ctypes.addressof(accent)
+        data.SizeOfData = ctypes.sizeof(accent)
+        user32 = ctypes.windll.user32
+        user32.SetWindowCompositionAttribute.argtypes = [wintypes.HWND, ctypes.c_void_p]
+        user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data))
+    except Exception:
+        pass
+    # 2) DWM backdrop: DWMSBT_NONE = 1
+    try:
+        dwm = ctypes.windll.dwmapi
+        dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
+                                              ctypes.c_void_p, wintypes.DWORD]
+        none = ctypes.c_int(1)
+        dwm.DwmSetWindowAttribute(hwnd, _DWMWA_SYSTEMBACKDROP_TYPE,
+                                  ctypes.byref(none), ctypes.sizeof(none))
+    except Exception:
+        pass
+
+
+def _near_key(hexcolor):
+    """生成与界面底色几乎同色的透明键（只偏移 1 个色阶）。
+
+    为什么不用品红（#FF00FE）：
+      Tk 的 ``-transparentcolor`` 是**精确匹配**抠图。圆角面板的边缘会与
+      键色做亚像素混色，混出来的颜色不再是键色 → 变成一圈可见的品红/
+      紫色描边（历史「彩色边缘」问题的真正来源）。
+      改用与 BG 只差 1 个色阶的近色后，混色结果依旧近似 BG，边缘只剩
+      1px 几乎不可见的暗线，而大片键色区域照常透明、透出 Acrylic。
+    """
+    h = hexcolor.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    nb = b + 1 if b < 255 else b - 1
+    return "#%02x%02x%02x" % (r, g, nb)
+
+
+def make_window_transparent(tk_window, key=None):
     """把窗口背景设为抠图透明键色（配合 apply_acrylic 露出毛玻璃）。
 
-    兼容 CTk（fg_color）与原生 tk（bg）两种窗口。
+    兼容 CTk（fg_color）与原生 tk（bg）两种窗口。key 默认取近 BG 色。
     """
+    key = key or TRANSPARENT_KEY
     try:
         try:
-            tk_window.configure(fg_color=TRANSPARENT_KEY)   # customtkinter
+            tk_window.configure(fg_color=key)   # customtkinter
         except Exception:
-            tk_window.configure(bg=TRANSPARENT_KEY)         # 原生 tk
-        tk_window.attributes("-transparentcolor", TRANSPARENT_KEY)
+            tk_window.configure(bg=key)         # 原生 tk
+        tk_window.attributes("-transparentcolor", key)
         return True
     except Exception:
         return False
@@ -154,6 +222,7 @@ def apply_window_backdrop(tk_window, tint_rgb, glass_mode=True):
       否则立即回退纯色，保证边缘干净。
     """
     if not glass_mode:
+        disable_acrylic(tk_window)
         clear_window_transparent(tk_window)
         try:
             tk_window.attributes("-alpha", 1.0)
@@ -169,12 +238,14 @@ def apply_window_backdrop(tk_window, tint_rgb, glass_mode=True):
         applied = False
 
     if applied:
-        if make_window_transparent(tk_window):
-            # 透明度键已设置：校验是否真的生效（读回 -transparentcolor）
-            if _verify_transparent_key(tk_window):
+        key = _near_key(tint_rgb)
+        if make_window_transparent(tk_window, key):
+            # 透明度键已设置：向 Win32 校验分层 color-key 是否真的生效
+            if _verify_transparent_key(tk_window, key):
                 return True
         # 毛玻璃已应用但抠图不可靠 → 回退纯色，避免合成色边缘
         _logger.info("毛玻璃: transparentcolor 未生效，回退不透明纯色")
+        disable_acrylic(tk_window)
         clear_window_transparent(tk_window)
 
     try:
@@ -185,14 +256,77 @@ def apply_window_backdrop(tk_window, tint_rgb, glass_mode=True):
     return False
 
 
-def _verify_transparent_key(tk_window):
-    """校验 -transparentcolor 是否真的被窗口管理器接受。
+def _verify_transparent_key(tk_window, key=None):
+    """校验 -transparentcolor 是否真的生效。
 
-    某些 Windows 配置（DWM backdrop 的 layered 窗口）会静默忽略该属性，
-    读回值不为空即可认为已设置；读不到时保守返回 False 走纯色回退。
+    v4.4：不再只读回 Tk 属性（DWM 合成下属性存在但可能不生效），
+    改为向 Win32 查询窗口的分层属性：必须带 LWA_COLORKEY 且 color-key
+    与期望键色一致，才认为透明缝隙真的存在。读不到时保守返回 False →
+    回退纯色，绝不会把键色缝隙暴露给用户。
     """
+    key = key or TRANSPARENT_KEY
     try:
-        cur = tk_window.attributes("-transparentcolor")
-        return bool(cur) and str(cur).lower() == TRANSPARENT_KEY.lower()
+        hwnd = _top_hwnd(tk_window)
+        if not hwnd:
+            return False
+        user32 = ctypes.windll.user32
+        cur = wintypes.DWORD(0)
+        alpha = wintypes.BYTE(0)
+        flags = wintypes.DWORD(0)
+        ok = user32.GetLayeredWindowAttributes(
+            wintypes.HWND(hwnd), ctypes.byref(cur),
+            ctypes.byref(alpha), ctypes.byref(flags))
+        if not ok:
+            return False
+        if not (flags.value & _LWA_COLORKEY):
+            return False
+        return int(cur.value) == int(_colorref(key))
+    except Exception:
+        try:
+            cur = tk_window.attributes("-transparentcolor")
+            return bool(cur) and str(cur).lower() == str(key).lower()
+        except Exception:
+            return False
+
+
+def _colorref(hexcolor):
+    """#RRGGBB → Win32 COLORREF（0x00BBGGRR）。"""
+    h = hexcolor.lstrip("#")
+    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    return (b << 16) | (g << 8) | r
+
+
+def style_titlebar(tk_window, theme_name="dark", bg=None, text=None,
+                   border=None, rounded=True):
+    """把系统标题栏染成与界面同色（Win11 22H2+）。
+
+    效果：标题栏与窗口内容连成一体，接近无边框的沉浸观感，同时保留
+    系统的最小化/最大化/关闭、拖拽与边缘缩放。任何一步不支持都静默跳过。
+    """
+    hwnd = _top_hwnd(tk_window)
+    if not hwnd or sys.platform != "win32":
+        return False
+    try:
+        dwm = ctypes.windll.dwmapi
+        dwm.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
+                                              ctypes.c_void_p, wintypes.DWORD]
+        dark = 1 if theme_name == "dark" else 0
+        dwm.DwmSetWindowAttribute(hwnd, _DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                  ctypes.byref(ctypes.c_int(dark)),
+                                  ctypes.sizeof(ctypes.c_int))
+        if rounded:
+            pref = ctypes.c_int(_DWMWCP_ROUND)
+            dwm.DwmSetWindowAttribute(hwnd, _DWMWA_WINDOW_CORNER_PREFERENCE,
+                                      ctypes.byref(pref),
+                                      ctypes.sizeof(pref))
+        for attr, color in ((_DWMWA_CAPTION_COLOR, bg),
+                            (_DWMWA_TEXT_COLOR, text),
+                            (_DWMWA_BORDER_COLOR, border)):
+            if not color:
+                continue
+            val = ctypes.c_uint(_colorref(color))
+            dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val),
+                                      ctypes.sizeof(val))
+        return True
     except Exception:
         return False
