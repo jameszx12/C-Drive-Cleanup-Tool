@@ -33,7 +33,7 @@
 
 ## 📦 下载与运行
 
-从 [Releases](../../releases) 下载 `C盘清理工具-v5.0.0.zip`，**完整解压**后双击 `C盘清理工具.exe`。
+从 [Releases](../../releases) 下载 `C-Drive-Cleanup-Tool-v5.0.0.zip`，**完整解压**后双击 `C盘清理工具.exe`。
 
 > ⚠️ 本版本采用 `--onedir` 目录模式（启动更快）。`C盘清理工具.exe` 与 `_internal` 文件夹必须放在同一目录下，请勿只移动 exe。
 
