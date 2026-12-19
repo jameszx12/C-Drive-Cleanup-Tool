@@ -1,8 +1,9 @@
 # ---------- 打包产物 ----------
-# 已打包 exe 不进仓库（发布走 GitHub Releases）
 C盘清理工具.exe
+_internal/
 dist/
 build/
+*.spec
 
 # ---------- Python ----------
 __pycache__/
@@ -23,12 +24,10 @@ node_modules/
 .idea/
 *.swp
 
-# ---------- 本地调试/截图/临时产物（不进仓库，防隐私泄露） ----------
+# ---------- 本地调试/截图/临时产物 ----------
 tools/_tmp/
 tools/cache/
-tools/_*.png
-tests/_*.png
-tests/_tmp_*.py
+*.log
 
 # ---------- Windows ----------
 Thumbs.db

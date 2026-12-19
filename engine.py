@@ -1,11 +1,10 @@
 # -*- coding: utf-8 -*-
-"""C盘垃圾清理工具 · 扫描与清理引擎（无 GUI 依赖，可独立测试）。"""
+"""C盘清理工具 · 扫描与清理引擎（无 GUI 依赖，可独立测试）。"""
 import os
 import re
 import subprocess
 import fnmatch
 import ctypes
-import tkinter.messagebox as mb
 from ctypes import wintypes
 from collections import defaultdict
 
@@ -52,10 +51,29 @@ class _SHFILEOPSTRUCTW(ctypes.Structure):
     ]
 
 
+# 模块级一次性配置 SHFileOperationW 签名（避免每次删除重复修改）
+try:
+    _SH_FILE_OP = ctypes.windll.shell32.SHFileOperationW
+    _SH_FILE_OP.restype = ctypes.c_int
+    _SH_FILE_OP.argtypes = [ctypes.c_void_p]
+except Exception:
+    _SH_FILE_OP = None
+
+
+def _is_recycle_bin_path(path):
+    """判断路径是否位于 Windows 回收站目录（\\$Recycle.Bin\\）内。"""
+    try:
+        return "\\$recycle.bin\\" in (os.path.normpath(path).lower() + "\\")
+    except Exception:
+        return False
+
+
 def _delete_to_recycle(paths):
     """把一组文件（同目录，<=200 个）删除到回收站。返回是否成功（整体）。"""
     if not paths:
         return True
+    if _SH_FILE_OP is None:
+        return False
     try:
         pfrom = "\0".join(paths) + "\0\0"
         op = _SHFILEOPSTRUCTW()
@@ -64,9 +82,9 @@ def _delete_to_recycle(paths):
         op.fFlags = (_FOF_ALLOWUNDO | _FOF_NOCONFIRMATION
                      | _FOF_SILENT | _FOF_NOERRORUI)
         op.fAnyOperationsAborted = False
-        ctypes.windll.shell32.SHFileOperationW.restype = ctypes.c_int
-        ctypes.windll.shell32.SHFileOperationW.argtypes = [ctypes.c_void_p]
-        res = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+        res = _SH_FILE_OP(ctypes.byref(op))
+        if res != 0:
+            _logger.warning("SHFileOperationW 返回错误码: %s (数量=%d)", res, len(paths))
         return res == 0
     except Exception as e:
         _logger.warning("SHFileOperationW 异常: %s", e)
@@ -232,9 +250,10 @@ def scan_deep_rule(rule, cancel_check=None):
             continue
         # 栈式遍历（替代 os.walk）：剪枝直接不入栈，省掉整棵子树遍历
         stack = [root]
-        while stack:
+        while stack and not capped:
             if cancel_check and cancel_check():
                 rule["_deep_folders"] = folder_summaries
+                rule["_capped"] = capped
                 return count, size, files
             dirpath = stack.pop()
             try:
@@ -270,6 +289,9 @@ def scan_deep_rule(rule, cancel_check=None):
             segs = _relative_segments(dirpath, root)
             in_junk = any(seg in JUNK_FOLDER_NAMES for seg in segs)
             for entry in filenames:
+                if len(files) >= DEEP_CAP:
+                    capped = True
+                    break
                 ext = os.path.splitext(entry.name)[1].lower()
                 take = in_junk or (ext in JUNK_EXTENSIONS)
                 if not take:
@@ -289,11 +311,9 @@ def scan_deep_rule(rule, cancel_check=None):
                 summary["size"] += sz
                 # 归类垃圾类型
                 summary["types"].add(classify_junk_type(segs, ext))
-                if not capped:
-                    files.append((fp, sz))
-                    if len(files) >= DEEP_CAP:
-                        capped = True
+                files.append((fp, sz))
     rule["_deep_folders"] = folder_summaries
+    rule["_capped"] = capped
     return count, size, files
 
 
@@ -335,9 +355,10 @@ def scan_update_packages_rule(rule, cancel_check=None):
         if not root or not os.path.isdir(root):
             continue
         stack = [root]
-        while stack:
+        while stack and not capped:
             if cancel_check and cancel_check():
                 rule["_update_sources"] = sources
+                rule["_capped"] = capped
                 return count, size, files
             dirpath = stack.pop()
             it = _scandir_safe(dirpath)
@@ -367,6 +388,9 @@ def scan_update_packages_rule(rule, cancel_check=None):
             segs = _relative_segments(dirpath, root)
             in_update_dir = any(seg in UPDATE_FOLDER_NAMES for seg in segs)
             for entry in file_entries:
+                if len(files) >= DEEP_CAP:
+                    capped = True
+                    break
                 fn = entry.name
                 ext = os.path.splitext(fn)[1].lower()
                 if ext not in INSTALLER_EXTENSIONS:
@@ -397,11 +421,9 @@ def scan_update_packages_rule(rule, cancel_check=None):
                     "path": fp,
                     "ext": ext,
                 })
-                if not capped:
-                    files.append((fp, sz))
-                    if len(files) >= DEEP_CAP:
-                        capped = True
+                files.append((fp, sz))
     rule["_update_sources"] = sources
+    rule["_capped"] = capped
     return count, size, files
 
 
@@ -449,8 +471,14 @@ def scan_rules_parallel(rules, cancel_check=None, on_rule_done=None,
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
         futs = {ex.submit(_one, r): r for r in rules}
         for fut in concurrent.futures.as_completed(futs):
+            if fut.cancelled():
+                cancelled = True
+                continue
             try:
                 rule, count, size, was_cancelled, now_cancelled = fut.result()
+            except concurrent.futures.CancelledError:
+                cancelled = True
+                continue
             except Exception as e:
                 _logger.warning("并行扫描异常: %s", e)
                 continue
@@ -469,10 +497,10 @@ def scan_rules_parallel(rules, cancel_check=None, on_rule_done=None,
                     pass
             if cancel_check and cancel_check():
                 cancelled = True
-                # 取消：不再等待慢任务，快速收尾（已提交的任务会自然结束）
+                # 取消尚未开始的任务；已开始的任务仍会收集结果以保持统计准确
                 for f in futs:
-                    f.cancel()
-                break
+                    if f is not fut:
+                        f.cancel()
     return all_count, all_size, cancelled
 
 
@@ -501,17 +529,33 @@ def clean_files(files, to_recycle=False, cancel_check=None):
     deleted = 0
     skipped = 0
     if to_recycle:
-        # 回收站模式：按父目录分组，每批 <=200 个一次调用
+        # 回收站模式：按父目录分组，每批 <=200 个一次调用；
+        # 若路径本身就在 $Recycle.Bin 内，不能再送回回收站，改走永久删除。
         groups = defaultdict(list)
+        direct_files = []
         for fp, sz in files:
-            groups[os.path.dirname(fp)].append((fp, sz))
+            if _is_recycle_bin_path(fp):
+                direct_files.append((fp, sz))
+            else:
+                groups[os.path.dirname(fp)].append((fp, sz))
+        if direct_files:
+            f, d, s = clean_files(direct_files, to_recycle=False,
+                                  cancel_check=cancel_check)
+            freed += f
+            deleted += d
+            skipped += s
         for items in groups.values():
             if cancel_check and cancel_check():
                 _logger.info("清理已取消（回收站模式），已删除 %d 个", deleted)
                 break
             for i in range(0, len(items), 200):
+                if cancel_check and cancel_check():
+                    _logger.info("清理已取消（回收站模式），已删除 %d 个", deleted)
+                    return freed, deleted, skipped
                 chunk = items[i:i + 200]
-                _delete_to_recycle([fp for fp, _ in chunk])
+                ok = _delete_to_recycle([fp for fp, _ in chunk])
+                if not ok:
+                    _logger.warning("回收站批量删除返回失败（数量=%d）", len(chunk))
                 # 以实际存在性为准统计（SHFileOperationW 不返回逐文件结果）
                 for fp, sz in chunk:
                     if not os.path.exists(fp) and not os.path.islink(fp):
@@ -565,9 +609,14 @@ def clean_files(files, to_recycle=False, cancel_check=None):
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=CLEAN_WORKERS) as ex:
         futs = [ex.submit(_clean_chunk, c) for c in chunks]
+        logged_cancel = False
         for fut in concurrent.futures.as_completed(futs):
+            if fut.cancelled():
+                continue
             try:
                 f, d, s, fails = fut.result()
+            except concurrent.futures.CancelledError:
+                continue
             except Exception as e:
                 _logger.warning("并行清理块异常: %s", e)
                 continue
@@ -577,10 +626,13 @@ def clean_files(files, to_recycle=False, cancel_check=None):
             for fp, msg in fails[:20]:  # 日志限流：每块最多记 20 条
                 _logger.warning("删除失败: %s (%s)", fp, msg)
             if cancel_check and cancel_check():
-                _logger.info("清理已取消（永久删除模式），已删除 %d 个", deleted)
+                if not logged_cancel:
+                    _logger.info("清理已取消（永久删除模式），等待已启动任务收尾…")
+                    logged_cancel = True
+                # 仅取消尚未开始的任务；继续收集已启动任务的返回值，避免漏统计
                 for ff in futs:
-                    ff.cancel()
-                break
+                    if ff is not fut:
+                        ff.cancel()
     return freed, deleted, skipped
 
 
@@ -594,7 +646,7 @@ def open_in_explorer(path):
     路径不存在时弹窗提示，不抛异常。
     """
     if not path:
-        mb.showwarning("提示", "该清理项没有对应的文件路径。")
+        _logger.warning("open_in_explorer called with empty path")
         return
     # 规范化路径分隔（explorer 对正斜杠支持不佳）
     p = os.path.normpath(path)
@@ -611,9 +663,9 @@ def open_in_explorer(path):
             if parent and os.path.isdir(parent):
                 subprocess.Popen(["explorer", parent])
             else:
-                mb.showwarning("提示", f"路径不存在或已被清理：\n{p}")
+                _logger.warning("open_in_explorer path missing: %s", p)
     except Exception as e:
-        mb.showerror("打开失败", f"无法在资源管理器中打开：\n{p}\n\n{e}")
+        _logger.warning("open_in_explorer failed for %s: %s", p, e)
 
 
 # ---------- 按二级选择过滤清理文件（v2.3.2 新增） ----------

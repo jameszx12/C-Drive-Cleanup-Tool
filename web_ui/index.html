@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-glass="on">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>C盘清理工具</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Cool Liquid Glass Splash Intro -->
+  <div class="splash-screen" id="splashScreen" aria-hidden="true">
+    <div class="splash-aurora"></div>
+    <div class="splash-core">
+      <div class="splash-orb-wrap">
+        <div class="splash-ring"></div>
+        <div class="splash-ring splash-ring-2"></div>
+        <div class="splash-logo" id="splashLogo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+            <path d="M2 17l10 5 10-5"/>
+            <path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+      </div>
+      <div class="splash-title">C 盘清理</div>
+      <div class="splash-meta">
+        <span>Liquid Glass</span>
+        <span class="splash-sep">·</span>
+        <span class="splash-author">by zx</span>
+      </div>
+      <div class="splash-bar"><div class="splash-bar-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- Ambient Aurora Mesh (behind frosted glass layers) -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="orb orb-4"></div>
+    <div class="grain-overlay"></div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Left Frosted Sidebar -->
+    <aside class="sidebar glass">
+      <div class="brand pywebview-drag-region">
+        <div class="brand-icon" id="brandIcon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+            <path d="M2 17l10 5 10-5"/>
+            <path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">C 盘清理</div>
+          <div class="brand-sub" id="brandVersion">v5.0 · Liquid Glass</div>
+        </div>
+      </div>
+
+      <div class="search-box">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <circle cx="11" cy="11" r="7"></circle>
+          <path d="M20 20l-3.5-3.5"></path>
+        </svg>
+        <input id="searchInput" type="text" placeholder="搜索清理项…" autocomplete="off" />
+        <span class="kbd-hint">^K</span>
+      </div>
+
+      <nav class="nav-scroll" id="sidebarNav"></nav>
+
+      <div class="safety-card">
+        <div class="safety-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div style="flex:1; min-width:0;">
+          <div class="safety-title">安全清理</div>
+          <div class="safety-sub">只清缓存 · 护私密文件</div>
+        </div>
+        <span class="author-chip" title="Author: zx">zx</span>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main-pane">
+      <header class="page-header pywebview-drag-region">
+        <div>
+          <h1 class="page-title" id="pageTitle">全部项目</h1>
+          <div class="page-sub" id="pageSub">点击「开始扫描」分析 C 盘垃圾</div>
+        </div>
+        <div class="header-actions no-drag">
+          <button class="icon-circle-btn glass" id="btnTheme" title="切换主题（浅色 / 跟随系统 / 深色）">
+            <svg id="themeIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+            </svg>
+          </button>
+          <button class="icon-circle-btn glass" id="btnSettings" title="打开设置">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
+          <div class="win-controls glass">
+            <button class="win-btn" id="btnWinMin" title="最小化">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3.5" y1="8.5" x2="12.5" y2="8.5"/></svg>
+            </button>
+            <button class="win-btn" id="btnWinMax" title="最大化 / 还原">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="3.5" y="3.5" width="9" height="9" rx="1.6"/></svg>
+            </button>
+            <button class="win-btn close" id="btnWinClose" title="关闭">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Hero Dashboard Row -->
+      <section class="hero-row">
+        <div class="hero-card glass">
+          <div class="hero-left">
+            <div class="status-badge" id="heroBadge"><span class="dot"></span><span id="heroBadgeText">就绪</span></div>
+            <div class="hero-title" id="heroTitle">安全清理 C 盘垃圾</div>
+            <div class="hero-sub" id="heroSub">系统缓存 · 临时文件 · 日志 · 更新安装包</div>
+            <div class="disk-bar-wrap">
+              <div class="disk-meta">
+                <span id="diskUsedText">C 盘已用 —</span>
+                <span id="diskFreeText">可用空间 —</span>
+              </div>
+              <div class="disk-track"><div class="disk-fill" id="diskFill"></div></div>
+            </div>
+          </div>
+          <button class="hero-action-btn" id="heroActionBtn" title="开始扫描">
+            <svg id="heroActionIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="7"></circle>
+              <path d="M21 21l-4.35-4.35"></path>
+            </svg>
+          </button>
+        </div>
+
+        <div class="metric-card glass">
+          <div>
+            <div class="metric-head">
+              <span class="metric-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                  <polyline points="14 2 14 8 20 8"/>
+                </svg>
+              </span>
+              已发现文件
+            </div>
+            <div class="metric-val" id="metricCount">0</div>
+            <div class="metric-sub" id="metricCountSub">等待扫描</div>
+          </div>
+          <svg class="sparkline" id="sparkCount" viewBox="0 0 120 24" preserveAspectRatio="none"></svg>
+        </div>
+
+        <div class="metric-card glass">
+          <div>
+            <div class="metric-head">
+              <span class="metric-icon ok">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                  <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+                </svg>
+              </span>
+              已选可释放
+            </div>
+            <div class="metric-val ok" id="metricSize">0 B</div>
+            <div class="metric-sub" id="metricSizeSub">等待扫描</div>
+          </div>
+          <svg class="sparkline" id="sparkSize" viewBox="0 0 120 24" preserveAspectRatio="none"></svg>
+        </div>
+      </section>
+
+      <!-- Control Bar -->
+      <section class="control-row">
+        <div class="ops-card glass">
+          <div class="ops-btns">
+            <button class="pill-btn solid" id="btnScan">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+                <circle cx="11" cy="11" r="7"></circle>
+                <path d="M20 20l-3.5-3.5"></path>
+              </svg>
+              扫描
+            </button>
+            <button class="pill-btn" id="btnClean">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>
+              </svg>
+              清理
+            </button>
+            <button class="pill-btn danger" id="btnCancel" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <circle cx="12" cy="12" r="9"></circle>
+                <path d="M15 9l-6 6M9 9l6 6"></path>
+              </svg>
+              取消
+            </button>
+            <button class="pill-btn" id="btnSelectAll">全选</button>
+            <button class="pill-btn" id="btnSelectNone">全不选</button>
+          </div>
+        </div>
+
+        <div class="toggle-tile glass">
+          <div class="tile-info">
+            <span class="tile-badge">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="3 6 5 6 21 6"/>
+                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+                <path d="M10 11v6M14 11v6"/>
+              </svg>
+            </span>
+            <div>
+              <div class="tile-title">到回收站</div>
+              <div class="tile-sub" id="recycleSub">直接永久删除</div>
+            </div>
+          </div>
+          <button class="switch" id="toggleRecycle" role="switch" aria-checked="false"></button>
+        </div>
+
+        <div class="toggle-tile glass">
+          <div class="tile-info">
+            <span class="tile-badge">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"/>
+                <path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" fill-opacity="0.35"/>
+              </svg>
+            </span>
+            <div>
+              <div class="tile-title">液态玻璃</div>
+              <div class="tile-sub" id="glassSub">已开启</div>
+            </div>
+          </div>
+          <button class="switch on" id="toggleGlass" role="switch" aria-checked="true"></button>
+        </div>
+      </section>
+
+      <!-- Scrollable Cards Area -->
+      <section class="cards-scroll" id="cardsScroll">
+        <div class="cards-grid" id="cardsGrid"></div>
+      </section>
+
+      <!-- Status Bar -->
+      <footer class="status-bar glass">
+        <div class="status-left">
+          <span class="status-dot" id="statusDot"></span>
+          <span id="statusText">就绪 · 点击「扫描」分析 C 盘垃圾</span>
+        </div>
+        <div class="status-right">
+          <span id="selSummary"></span>
+          <span id="progressPct">0%</span>
+        </div>
+        <div class="progress-line"><div class="progress-line-fill" id="progressFill"></div></div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Detail Modal (Deep Folders / Update Packages) -->
+  <div class="modal-backdrop" id="detailModal">
+    <div class="modal glass">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title" id="detailTitle">详情</h2>
+          <div class="modal-sub" id="detailSub"></div>
+        </div>
+        <button class="icon-circle-btn" id="detailCloseTop" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-toolbar">
+        <div class="search-box" style="margin:0; flex:1; max-width:420px;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="M20 20l-3.5-3.5"></path>
+          </svg>
+          <input id="detailSearch" type="text" placeholder="按软件名 / 路径 / 版本筛选…" autocomplete="off" />
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button class="pill-btn" id="detailSelectAll">全选</button>
+          <button class="pill-btn" id="detailInvert">反选</button>
+          <span id="detailSelStat" style="font-size:12px; color:var(--success); font-weight:600; margin-left:4px;"></span>
+        </div>
+      </div>
+      <div class="modal-body" id="detailBody"></div>
+      <div class="modal-footer">
+        <div style="font-size:12px; color:var(--text-3);" id="detailFootStat"></div>
+        <button class="pill-btn solid" id="detailCloseBtn">完成并保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal sm glass">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title">设置</h2>
+          <div class="modal-sub">外观 · 清理行为 · 日志目录</div>
+        </div>
+        <button class="icon-circle-btn" id="settingsCloseTop" title="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <div class="setting-title" style="margin-bottom:8px;">界面主题</div>
+          <div class="seg-control" id="themeSeg">
+            <button class="seg-btn" data-theme="light">浅色</button>
+            <button class="seg-btn" data-theme="auto">跟随系统</button>
+            <button class="seg-btn" data-theme="dark">深色</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">删除到回收站</div>
+            <div class="setting-desc">开启后误删可从回收站恢复，空间需清空回收站后释放。</div>
+          </div>
+          <button class="switch" id="setRecycleSwitch" role="switch"></button>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">液态玻璃效果</div>
+            <div class="setting-desc">开启后使用实时高斯模糊与动态光斑折射。</div>
+          </div>
+          <button class="switch" id="setGlassSwitch" role="switch"></button>
+        </div>
+        <div class="setting-group" id="transparencyControls">
+          <div class="setting-title" style="margin-bottom:8px;">透明材质</div>
+          <div class="seg-control" id="backdropSeg">
+            <button class="seg-btn" data-backdrop="acrylic" title="实时模糊背后窗口（推荐）">亚克力</button>
+            <button class="seg-btn" data-backdrop="mica" title="融合 Windows 11 桌面壁纸色调">云母</button>
+            <button class="seg-btn" data-backdrop="none" title="仅使用软件内极光磨砂背景">纯色</button>
+          </div>
+          <div class="slider-head">
+            <div class="setting-title">背景通透度</div>
+            <span class="slider-val" id="transparencyVal">65%</span>
+          </div>
+          <input class="glass-slider" id="transparencySlider" type="range" min="0" max="100" step="1" value="65" />
+          <div class="slider-hints">
+            <span>磨砂厚重</span>
+            <span>标准 65%</span>
+            <span>清澈通透</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div style="min-width:0;">
+            <div class="setting-title">日志与配置目录</div>
+            <div class="detail-path" id="configDirText" style="margin-top:4px;"></div>
+          </div>
+          <button class="pill-btn" id="btnOpenConfigDir">打开</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div></div>
+        <div style="display:flex; gap:8px;">
+          <button class="pill-btn" id="settingsCancel">取消</button>
+          <button class="pill-btn solid" id="settingsSave">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Clean Confirmation Modal -->
+  <div class="modal-backdrop" id="confirmModal">
+    <div class="modal sm glass">
+      <div class="modal-header">
+        <div>
+          <h2 class="modal-title">确认清理</h2>
+          <div class="modal-sub" id="confirmSub"></div>
+        </div>
+      </div>
+      <div class="modal-body" id="confirmBody"></div>
+      <div class="modal-footer">
+        <div></div>
+        <div style="display:flex; gap:8px;">
+          <button class="pill-btn" id="confirmCancel">取消</button>
+          <button class="pill-btn solid" id="confirmOk">开始清理</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="app.js"></script>
+</body>
+</html>

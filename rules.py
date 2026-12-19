@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""C盘垃圾清理工具 · 清理规则模块（垃圾类型分类 / 规则构建）。"""
+"""C盘清理工具 · 清理规则模块（垃圾类型分类 / 规则构建）。"""
 import os
 import glob
 
@@ -116,7 +116,7 @@ UPDATE_FOLDER_NAMES = {
 # 文件名关键词：命中后即使不在 update 目录也视为安装包（提升召回）
 INSTALLER_NAME_KEYWORDS = (
     "setup", "install", "update", "upgrade", "patch",
-    "redist", "bootstrapper", "webinstall", "client",
+    "redist", "bootstrapper", "webinstall",
 )
 # 更新安装包扫描的剪枝段（比 deep 宽松：允许 download/downloads/installer 等，因为
 # 扫描根目录仅限 AppData/ProgramData，不会触及个人 Downloads/Desktop）
