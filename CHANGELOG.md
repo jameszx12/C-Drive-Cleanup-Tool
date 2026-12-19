@@ -14,4 +14,5 @@
 
 ### 打包
 - PyInstaller 使用 `--onefile` 单文件模式，产物为单个 `C盘清理工具.exe`，无需附带 `_internal/`。
+- 新增 NSIS 安装程序（`installer.nsi` / `build_installer.bat`）：向导式安装、可选桌面快捷方式、开始菜单快捷方式、系统卸载项与 `Uninstall.exe`。
 - `version_info.txt` 更新为 v5.0.0，`build.bat` 自动查找本机 PyInstaller，不再写死盘符路径。

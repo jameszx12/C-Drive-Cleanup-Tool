@@ -31,11 +31,16 @@
 - **🛡️ 安全边界明确**
   仅清理系统临时目录、应用缓存、日志、崩溃转储等垃圾文件，**绝不触碰**桌面、文档、下载、图片、视频、音乐等个人文件夹。
 
-## 📦 下载与运行
+## 📦 下载与安装
 
-从 [Releases](../../releases) 下载 `C-Drive-Cleanup-Tool-v5.0.0.exe`，双击运行即可。
+从 [Releases](../../releases) 下载安装程序 `C-Drive-Cleanup-Tool-v5.0.0-Setup.exe`，双击运行安装向导：
 
-> 本版本为 `--onefile` 单文件 exe，无需附带 `_internal` 文件夹，可单独拷走运行。首次启动会解压运行库到临时目录，稍等片刻即可。
+- 选择安装目录（默认 `C:\Program Files\C盘清理工具`）
+- 可选创建桌面快捷方式；开始菜单快捷方式自动创建
+- 安装完成后可直接勾选「立即运行 C盘清理工具」
+- 可在 Windows「设置 → 应用」或开始菜单中运行卸载程序（`Uninstall.exe`）完整卸载
+
+> 安装完成后主程序为单文件 `C盘清理工具.exe`（`--onefile`），不依赖 `_internal` 文件夹；也可从源码打包后单独拷走运行。首次启动会解压运行库到临时目录，稍等片刻即可。
 
 - 系统要求：Windows 10 / 11 64 位；界面依赖 WebView2 运行时（Windows 11 已内置，Windows 10 若缺失请安装 Microsoft Edge WebView2 Runtime）。
 - 程序会请求管理员权限（因为需要清理系统目录），请点击「是」。首次运行若被 Windows SmartScreen 拦截，选择「仍要运行」即可（本工具无任何恶意行为）。
@@ -46,11 +51,11 @@
 1. 程序未购买代码签名证书（个人项目），SmartScreen 会对无签名的新程序弹蓝框——点「更多信息」→「仍要运行」即可；
 2. PyInstaller 打包的程序常被杀软启发式（`!ml` 后缀即机器学习误判）误伤，本项目已做针对性优化：禁用 UPX 加壳、写入完整版本元数据。
 
-不放心可自行校验：Release 页附了压缩包 SHA256，本地执行 `Get-FileHash <文件> -Algorithm SHA256` 对比一致即为官方原包；也可直接用源码运行（见下节），完全透明。
+不放心可自行校验：Release 页附了附件 SHA256，本地执行 `Get-FileHash <文件> -Algorithm SHA256` 对比一致即为官方原包；也可直接用源码运行（见下节），完全透明。
 
 ## 🚀 从源码运行
 
-需要带 tkinter/pywebview 环境的 Python 3.10+（Windows）：
+需要 Python 3.10+ 与 pywebview（Windows）：
 
 ```bash
 pip install pywebview
@@ -61,7 +66,9 @@ python main.py
 
 ## 🔨 重新打包
 
-修改源码后，双击 `build.bat` 即可自动打包（需要 PyInstaller + pywebview）。脚本采用 `--onefile` 模式，生成单个 `C盘清理工具.exe`，可直接分发。
+修改源码后，双击 `build.bat` 即可自动打包（需要 PyInstaller + pywebview）。脚本采用 `--onefile` 模式，生成单个 `C盘清理工具.exe`。
+
+需要生成安装程序时，先运行 `build.bat`，再运行 `build_installer.bat`（需要 [NSIS](https://nsis.sourceforge.io/) 3.x），会生成 `C盘清理工具-v5.0.0-安装程序.exe`。
 
 ## 📁 目录结构
 
@@ -78,6 +85,8 @@ python main.py
 │   ├── styles.css          样式与动效
 │   └── app.js              前端交互控制
 ├── build.bat               一键打包脚本（onefile 单文件）
+├── installer.nsi           NSIS 安装程序脚本
+├── build_installer.bat     一键生成安装程序（需 NSIS）
 ├── version_info.txt        exe 版本资源元数据
 ├── icons/                  内置清理项图标与界面品牌图标
 ├── app_icon.ico             应用图标（多尺寸，打包时嵌入 exe）
