@@ -33,9 +33,9 @@
 
 ## 📦 下载与运行
 
-从 [Releases](../../releases) 下载 `C-Drive-Cleanup-Tool-v5.0.0.zip`，**完整解压**后双击 `C盘清理工具.exe`。
+从 [Releases](../../releases) 下载 `C-Drive-Cleanup-Tool-v5.0.0.exe`，双击运行即可。
 
-> ⚠️ 本版本采用 `--onedir` 目录模式（启动更快）。`C盘清理工具.exe` 与 `_internal` 文件夹必须放在同一目录下，请勿只移动 exe。
+> 本版本为 `--onefile` 单文件 exe，无需附带 `_internal` 文件夹，可单独拷走运行。首次启动会解压运行库到临时目录，稍等片刻即可。
 
 - 系统要求：Windows 10 / 11 64 位；界面依赖 WebView2 运行时（Windows 11 已内置，Windows 10 若缺失请安装 Microsoft Edge WebView2 Runtime）。
 - 程序会请求管理员权限（因为需要清理系统目录），请点击「是」。首次运行若被 Windows SmartScreen 拦截，选择「仍要运行」即可（本工具无任何恶意行为）。
@@ -61,12 +61,7 @@ python main.py
 
 ## 🔨 重新打包
 
-修改源码后，双击 `build.bat` 即可自动打包（需要 PyInstaller + pywebview）。脚本采用 `--onedir` 模式，会在当前目录生成：
-
-- `C盘清理工具.exe`
-- `_internal/`
-
-打包完成后请将两者一起分发。
+修改源码后，双击 `build.bat` 即可自动打包（需要 PyInstaller + pywebview）。脚本采用 `--onefile` 模式，生成单个 `C盘清理工具.exe`，可直接分发。
 
 ## 📁 目录结构
 
@@ -82,7 +77,7 @@ python main.py
 │   ├── index.html          界面结构
 │   ├── styles.css          样式与动效
 │   └── app.js              前端交互控制
-├── build.bat               一键打包脚本（onedir）
+├── build.bat               一键打包脚本（onefile 单文件）
 ├── version_info.txt        exe 版本资源元数据
 ├── icons/                  内置清理项图标与界面品牌图标
 ├── app_icon.ico             应用图标（多尺寸，打包时嵌入 exe）

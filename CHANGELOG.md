@@ -13,5 +13,5 @@
 - 扫描进度/状态、清理确认与结果统计由前后端桥接实时同步，后台线程执行不卡界面。
 
 ### 打包
-- PyInstaller 改为 `--onedir` 目录模式（启动更快），产物为 `C盘清理工具.exe` + `_internal/`。
+- PyInstaller 使用 `--onefile` 单文件模式，产物为单个 `C盘清理工具.exe`，无需附带 `_internal/`。
 - `version_info.txt` 更新为 v5.0.0，`build.bat` 自动查找本机 PyInstaller，不再写死盘符路径。
