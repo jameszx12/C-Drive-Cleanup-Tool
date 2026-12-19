@@ -351,6 +351,8 @@ def scan_update_packages_rule(rule, cancel_check=None):
     # {目录路径: {app, count, size, packages: [{name, version, size, path, ext}]}}
     sources = {}
     capped = False
+    # 去重：跳过已被专项规则覆盖的目录，避免重复扫描与计数
+    excl = rule.get("exclude_prefixes") or []
     for root in rule["roots"]:
         if not root or not os.path.isdir(root):
             continue
@@ -361,6 +363,12 @@ def scan_update_packages_rule(rule, cancel_check=None):
                 rule["_capped"] = capped
                 return count, size, files
             dirpath = stack.pop()
+            try:
+                nd = os.path.normcase(os.path.normpath(dirpath))
+            except Exception:
+                nd = ""
+            if excl and any(nd == e or nd.startswith(e + os.sep) for e in excl):
+                continue  # 整棵子树跳过，不再深入
             it = _scandir_safe(dirpath)
             if it is None:
                 continue

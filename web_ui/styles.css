@@ -1957,9 +1957,9 @@ html[data-glass="on"][data-backdrop="none"] .ambient-bg {
   opacity: 0.9;
 }
 html[data-glass="on"][data-theme="dark"] {
-  --glass-sidebar: rgba(16, 20, 30, var(--glass-sidebar-a, 0.42));
-  --glass-card: rgba(22, 27, 40, var(--glass-card-a, 0.44));
-  --glass-card-hov: rgba(30, 37, 54, var(--glass-card-hov-a, 0.58));
+  --glass-sidebar: rgba(16, 20, 30, var(--glass-sidebar-a, 0.58));
+  --glass-card: rgba(22, 27, 40, var(--glass-card-a, 0.84));
+  --glass-card-hov: rgba(30, 37, 54, var(--glass-card-hov-a, 0.90));
 }
 html[data-glass="on"][data-theme="light"] {
   --rim: rgba(15, 23, 42, 0.085);

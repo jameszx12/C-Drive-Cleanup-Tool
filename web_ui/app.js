@@ -181,17 +181,19 @@
     const isLight = (themeName || state.resolvedTheme) === "light";
     const root = document.documentElement.style;
     if (isLight) {
-      root.setProperty("--glass-body-a", (0.72 - 0.70 * t).toFixed(3));
-      root.setProperty("--glass-sidebar-a", (0.88 - 0.72 * t).toFixed(3));
-      root.setProperty("--glass-card-a", (0.90 - 0.70 * t).toFixed(3));
-      root.setProperty("--glass-card-hov-a", (0.96 - 0.44 * t).toFixed(3));
-      root.setProperty("--aurora-o", (0.68 - 0.34 * t).toFixed(3));
+      // 分层玻璃：侧边栏真透毛玻璃，主区与卡片保持清爽高对比
+      root.setProperty("--glass-body-a", (0.92 - 0.26 * t).toFixed(3));
+      root.setProperty("--glass-sidebar-a", (0.88 - 0.46 * t).toFixed(3));
+      root.setProperty("--glass-card-a", (0.94 - 0.18 * t).toFixed(3));
+      root.setProperty("--glass-card-hov-a", (0.98 - 0.12 * t).toFixed(3));
+      root.setProperty("--aurora-o", (0.62 - 0.30 * t).toFixed(3));
     } else {
-      root.setProperty("--glass-body-a", (0.84 - 0.79 * t).toFixed(3));
-      root.setProperty("--glass-sidebar-a", (0.90 - 0.78 * t).toFixed(3));
-      root.setProperty("--glass-card-a", (0.92 - 0.78 * t).toFixed(3));
-      root.setProperty("--glass-card-hov-a", (0.96 - 0.62 * t).toFixed(3));
-      root.setProperty("--aurora-o", (0.66 - 0.32 * t).toFixed(3));
+      // 分层玻璃：侧边栏真透毛玻璃（最低 0.44），主区与卡片保持高实底对比（0.68 / 0.78）
+      root.setProperty("--glass-body-a", (0.92 - 0.24 * t).toFixed(3));
+      root.setProperty("--glass-sidebar-a", (0.86 - 0.42 * t).toFixed(3));
+      root.setProperty("--glass-card-a", (0.94 - 0.16 * t).toFixed(3));
+      root.setProperty("--glass-card-hov-a", (0.98 - 0.12 * t).toFixed(3));
+      root.setProperty("--aurora-o", (0.58 - 0.28 * t).toFixed(3));
     }
     return clamped;
   }
@@ -572,7 +574,10 @@
     setTimeout(() => splash.remove(), 650);
   }
 
+  let _inited = false;
   async function init() {
+    if (_inited) return;
+    _inited = true;
     const t0 = performance.now();
     const data = await api().get_initial_state();
     state.rules = data.rules || [];
@@ -630,7 +635,14 @@
     setStatus("正在并行扫描 C 盘垃圾文件…", "primary");
     renderAll();
 
-    await api().start_scan();
+    const ok = await api().start_scan();
+    if (!ok) {
+      state.scanning = false;
+      setStatus("当前无法开始扫描，请稍后重试", "warn");
+      toast("当前无法开始扫描", "warn");
+      renderAll();
+      return;
+    }
     stopPolling();
     state.pollTimer = setInterval(pollStatus, 140);
   }
@@ -679,8 +691,8 @@
       if (!st.cleaning) {
         stopPolling();
         state.cleaning = false;
-        setProgress(1);
         const res = st.clean_result || {};
+        setProgress(res.cancelled ? 0 : 1);
         const msg = res.cancelled
           ? `清理已取消：已释放 ${fmtSize(res.freed)}（删除 ${res.deleted} 个文件）`
           : `清理完成！已释放 ${fmtSize(res.freed)}（删除 ${res.deleted} 个文件）${res.skipped ? `，${res.skipped} 个被跳过` : ""}`;
@@ -721,7 +733,14 @@
       setProgress(0);
       setStatus("正在清理…", "warn");
       renderHero();
-      await api().start_clean(keys);
+      const ok = await api().start_clean(keys);
+      if (!ok) {
+        state.cleaning = false;
+        setStatus("未能启动清理，请检查当前状态或所选项目", "warn");
+        toast("未能启动清理", "warn");
+        renderHero();
+        return;
+      }
       stopPolling();
       state.pollTimer = setInterval(pollStatus, 140);
     };
@@ -748,22 +767,28 @@
     $("detailModal").classList.add("open");
   }
 
-  function renderDetailBody() {
-    const ctx = state.detailCtx;
-    if (!ctx) return;
-    const kw = ctx.search.trim().toLowerCase();
-    const filtered = ctx.items.filter((it) => {
+  function getFilteredDetailItems(ctx) {
+    if (!ctx) return [];
+    const kw = (ctx.search || "").trim().toLowerCase();
+    return ctx.items.filter((it) => {
       if (!kw) return true;
       if (it.app.toLowerCase().includes(kw) || it.path.toLowerCase().includes(kw)) return true;
       if (it.packages && it.packages.some((p) => p.name.toLowerCase().includes(kw) || p.version.toLowerCase().includes(kw))) return true;
       return false;
     });
+  }
+
+  function renderDetailBody() {
+    const ctx = state.detailCtx;
+    if (!ctx) return;
+    const filtered = getFilteredDetailItems(ctx);
+    const limit = ctx.type === "deep" ? 120 : 100;
 
     const body = $("detailBody");
     if (!filtered.length) {
       body.innerHTML = `<div class="empty-state" style="padding:36px;"><h3>没有匹配项</h3><p>试试清除或更换搜索词</p></div>`;
     } else if (ctx.type === "deep") {
-      body.innerHTML = filtered.slice(0, 120).map((it) => {
+      body.innerHTML = filtered.slice(0, limit).map((it) => {
         const checked = ctx.selectedSet.has(it.path);
         const badges = (it.types || []).map((t) => `<span class="badge">${esc(t)}</span>`).join("");
         return `<div class="detail-card">
@@ -778,7 +803,7 @@
         </div>`;
       }).join("");
     } else {
-      body.innerHTML = filtered.slice(0, 100).map((it) => {
+      body.innerHTML = filtered.slice(0, limit).map((it) => {
         const pkgs = it.packages || [];
         const allOn = pkgs.length > 0 && pkgs.every((p) => ctx.selectedSet.has(p.path));
         const expanded = ctx.expandedSet.has(it.path);
@@ -808,7 +833,10 @@
       ? ctx.items.length
       : ctx.items.reduce((a, it) => a + (it.packages ? it.packages.length : 0), 0);
     $("detailSelStat").textContent = `已选 ${ctx.selectedSet.size}/${totalPossible}`;
-    $("detailFootStat").textContent = `显示 ${filtered.length} 条记录`;
+    const shown = Math.min(filtered.length, limit);
+    $("detailFootStat").textContent = filtered.length > limit
+      ? `显示前 ${shown} / 共 ${filtered.length} 条记录（请输入关键词缩小范围）`
+      : `显示 ${filtered.length} 条记录`;
 
     body.querySelectorAll("[data-explore]").forEach((b) => {
       b.addEventListener("click", (e) => {
@@ -990,6 +1018,7 @@
   });
   $("btnOpenConfigDir").addEventListener("click", () => api()?.open_path(state.configDir));
   $("settingsSave").addEventListener("click", async () => {
+    clearTimeout(transPreviewTimer);
     const newRec = $("setRecycleSwitch").classList.contains("on");
     const newGlass = $("setGlassSwitch").classList.contains("on");
     const res = await api().save_settings({
@@ -1008,7 +1037,7 @@
   });
 
   $("confirmCancel").addEventListener("click", () => $("confirmModal").classList.remove("open"));
-  $("detailCloseTop").addEventListener("click", () => closeDetailModal(true));
+  $("detailCloseTop").addEventListener("click", () => closeDetailModal(false));
   $("detailCloseBtn").addEventListener("click", () => closeDetailModal(true));
   $("detailSearch").addEventListener("input", (e) => {
     if (!state.detailCtx) return;
@@ -1018,7 +1047,7 @@
   $("detailSelectAll").addEventListener("click", () => {
     const ctx = state.detailCtx;
     if (!ctx) return;
-    ctx.items.forEach((it) => {
+    getFilteredDetailItems(ctx).forEach((it) => {
       if (ctx.type === "deep") ctx.selectedSet.add(it.path);
       else (it.packages || []).forEach((p) => ctx.selectedSet.add(p.path));
     });
@@ -1027,7 +1056,7 @@
   $("detailInvert").addEventListener("click", () => {
     const ctx = state.detailCtx;
     if (!ctx) return;
-    ctx.items.forEach((it) => {
+    getFilteredDetailItems(ctx).forEach((it) => {
       const toggle = (p) => ctx.selectedSet.has(p) ? ctx.selectedSet.delete(p) : ctx.selectedSet.add(p);
       if (ctx.type === "deep") toggle(it.path);
       else (it.packages || []).forEach((p) => toggle(p.path));
@@ -1046,12 +1075,14 @@
 
   window.addEventListener("keydown", (e) => {
     const inInput = ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
+    const anyModalOpen = !!document.querySelector(".modal-backdrop.open");
     if (e.key === "Escape") {
       if ($("confirmModal").classList.contains("open")) $("confirmModal").classList.remove("open");
       else if ($("settingsModal").classList.contains("open")) closeSettingsModal(true);
-      else if ($("detailModal").classList.contains("open")) closeDetailModal(true);
+      else if ($("detailModal").classList.contains("open")) closeDetailModal(false);
       return;
     }
+    if (anyModalOpen) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       $("searchInput").focus();

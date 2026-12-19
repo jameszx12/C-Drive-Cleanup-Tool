@@ -160,8 +160,11 @@ def _glob(patterns):
     seen = set()
     res = []
     for p in out:
-        if p and p not in seen and os.path.exists(p):
-            seen.add(p)
+        if not p or not os.path.exists(p):
+            continue
+        norm = os.path.normcase(os.path.normpath(p))
+        if norm not in seen:
+            seen.add(norm)
             res.append(p)
     return res
 
@@ -399,7 +402,7 @@ def build_rules():
                 except Exception:
                     pass
     for r in R:
-        if r.get("type") == "deep":
+        if r.get("type") in ("deep", "update"):
             r["exclude_prefixes"] = _prefixes
     return R
 

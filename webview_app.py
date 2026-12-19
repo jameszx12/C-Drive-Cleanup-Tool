@@ -244,13 +244,21 @@ def _backdrop_code(glass_on, backdrop_type):
 
 
 def _acrylic_gradient_color(theme_name, glass_transparency):
-    """计算 WCA_ACCENT_POLICY 的 ABGR 染色值：高通透度时用极低 alpha 让背后颜色鲜活透出。"""
+    """计算 WCA_ACCENT_POLICY 的 ABGR 染色值。
+
+    夜间模式高通透时保持轻度深色烟熏染色（最低 ~10%），把文字对比度交给前端
+    卡片底色与文字阴影，避免 DWM + CSS 双层叠加导致窗口闷灰不透。
+    """
     try:
         t_val = max(0, min(100, int(glass_transparency)))
     except (TypeError, ValueError):
         t_val = 65
-    # t=0 -> 0xD0 (厚重磨砂), t=65 -> 0x36 (标准通透), t=100 -> 0x06 (极透)
-    alpha = max(0x06, min(0xD0, int(round(208 * ((1.0 - t_val / 100.0) ** 1.45) + 6))))
+    if theme_name == "dark":
+        # t=0 -> 0xC8 (厚重磨砂), t=65 -> 0x45 (标准通透), t=100 -> 0x1A (约10%清澈烟熏)
+        alpha = max(0x1A, min(0xC8, int(round(174 * ((1.0 - t_val / 100.0) ** 1.35) + 26))))
+    else:
+        # t=0 -> 0xC8 (厚重磨砂), t=65 -> 0x2F (标准通透), t=100 -> 0x06 (极透)
+        alpha = max(0x06, min(0xC8, int(round(194 * ((1.0 - t_val / 100.0) ** 1.45) + 6))))
     # ABGR 字节序
     rgb = 0x18120B if theme_name == "dark" else 0xFCF8F5
     return (alpha << 24) | rgb
@@ -329,18 +337,13 @@ def _apply_dwm_style(
             dwmapi.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(none_backdrop), ctypes.sizeof(none_backdrop))
             _set_wca_accent(user32, hwnd, 0)
         elif b_type == "acrylic":
+            # Use clean Windows ACCENT_ENABLE_BLURBEHIND (3)
+            # instead of milky/laggy ACCENT_ENABLE_ACRYLICBLURBEHIND (4), so the
+            # sidebar stays crisp and translucent without gray noise fog.
             none_backdrop = ctypes.c_int(1)
             dwmapi.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(none_backdrop), ctypes.sizeof(none_backdrop))
-            grad = _acrylic_gradient_color(theme_name, glass_transparency)
-            wca_ok = _set_wca_accent(
-                user32,
-                hwnd,
-                4,  # ACCENT_ENABLE_ACRYLICBLURBEHIND
-                0x20 | 0x40 | 0x80 | 0x100,
-                grad,
-            )
+            wca_ok = _set_wca_accent(user32, hwnd, 3)  # ACCENT_ENABLE_BLURBEHIND
             if not wca_ok:
-                # Fallback to native Win11 Acrylic if WCA is unavailable
                 backdrop = ctypes.c_int(3)
                 dwmapi.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(backdrop), ctypes.sizeof(backdrop))
         else:  # mica
@@ -348,8 +351,7 @@ def _apply_dwm_style(
             backdrop = ctypes.c_int(2)  # DWMSBT_MAINWINDOW
             hr = dwmapi.DwmSetWindowAttribute(hwnd, 38, ctypes.byref(backdrop), ctypes.sizeof(backdrop))
             if hr != 0:
-                grad = _acrylic_gradient_color(theme_name, glass_transparency)
-                _set_wca_accent(user32, hwnd, 4, 0x20 | 0x40 | 0x80 | 0x100, grad)
+                _set_wca_accent(user32, hwnd, 3)  # fallback to clean blur
 
         # 7) Force non-client frame and client area refresh so DWM recomposites immediately
         swp_flags = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020  # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
@@ -469,7 +471,15 @@ class CleanerApi:
         try:
             if not self._window:
                 return False
-            if self._maximized:
+            is_max = self._maximized
+            try:
+                native = getattr(self._window, "native", None)
+                if native is not None and not getattr(native, "IsDisposed", False):
+                    import System.Windows.Forms as WinForms
+                    is_max = native.WindowState == WinForms.FormWindowState.Maximized
+            except Exception:
+                pass
+            if is_max:
                 self._window.restore()
                 self._maximized = False
             else:
@@ -684,17 +694,18 @@ class CleanerApi:
             )
             with self._lock:
                 self._cancelled = cancelled
-                self._progress = 1.0
+                self._progress = 0.0 if cancelled else 1.0
                 self._clean_result = {
                     "freed": int(freed),
                     "deleted": int(deleted),
                     "skipped": int(skipped),
                     "cancelled": cancelled,
                 }
+                skip_note = f"，{skipped} 个被跳过" if skipped else ""
                 self._status_text = (
                     f"清理已取消：已释放 {_fmt_size_py(freed)}（删除 {deleted} 个文件）"
                     if cancelled
-                    else f"清理完成！已释放 {_fmt_size_py(freed)}（删除 {deleted} 个文件）"
+                    else f"清理完成！已释放 {_fmt_size_py(freed)}（删除 {deleted} 个文件{skip_note}）"
                 )
         except Exception as exc:
             _logger.exception("clean_worker failed: %s", exc)
